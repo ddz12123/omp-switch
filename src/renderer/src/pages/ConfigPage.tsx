@@ -96,7 +96,7 @@ export default function ConfigPage(): React.JSX.Element {
     <div className="flex h-full min-h-0 flex-col gap-5">
       {/* 顶部固定：标题 + 操作按钮 + 文件路径 */}
       <div className="shrink-0">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-y-2">
           <h2 className="text-lg font-semibold">
             全局配置
             <span className="text-muted-foreground ml-2 text-sm font-normal">
@@ -106,18 +106,16 @@ export default function ConfigPage(): React.JSX.Element {
           <div className="flex gap-2">
             <Button variant="outline" onClick={() => setRawOpen(true)}>
               <FileCode />
-              原始编辑
+              编辑配置文件
             </Button>
             <Button variant="outline" onClick={() => void load()}>
               <RefreshCw />
               刷新
             </Button>
-            {dirty && (
-              <Button variant="ghost" onClick={() => setDraft(null)}>
-                <RotateCcw />
-                重置
-              </Button>
-            )}
+            <Button variant="ghost" disabled={draft === null} onClick={() => setDraft(null)}>
+              <RotateCcw />
+              重置
+            </Button>
             <Button onClick={() => void handleSave()} disabled={!dirty || saving}>
               <Save />
               {saving ? '保存中…' : dirty ? '保存' : '无修改'}

@@ -16,7 +16,7 @@ import type {
 } from '../shared/types'
 import { getAdapter } from './agents'
 import { isPlainObject } from './agents/types'
-import { isNodeErrorWithCode, readTextFile, writeTextFileSafe } from './lib/fileio'
+import { isNodeErrorWithCode, readTextFile, withConfigLock, writeTextFileSafe } from './lib/fileio'
 
 const RESOURCE_KEYS = ['extensions', 'skills', 'prompts', 'themes'] as const
 const LIST_TIMEOUT_MS = 30_000
@@ -828,43 +828,47 @@ export async function setPiPluginEnabled(
   sink?: PiPluginEventSink
 ): Promise<void> {
   await runMutation('toggle', source, sink, async () => {
-    const { settingsPath } = piPaths()
-    const snapshot = await readSettingsSnapshot()
-    if (!Array.isArray(snapshot.settings.packages))
-      throw new Error('settings.json 的 packages 不是数组')
-    const index = snapshot.settings.packages.findIndex((entry) => {
-      if (typeof entry === 'string') return entry === source
-      return isPlainObject(entry) && entry.source === source
-    })
-    if (index < 0) throw new Error(`未找到已配置插件：${source}`)
+    // 与 switch:write 等走同一把配置写锁：插件开关直接改写 settings.json，
+    // 不上锁会以旧快照整体覆写，把并发进行的默认模型切换回滚掉
+    await withConfigLock(async () => {
+      const { settingsPath } = piPaths()
+      const snapshot = await readSettingsSnapshot()
+      if (!Array.isArray(snapshot.settings.packages))
+        throw new Error('settings.json 的 packages 不是数组')
+      const index = snapshot.settings.packages.findIndex((entry) => {
+        if (typeof entry === 'string') return entry === source
+        return isPlainObject(entry) && entry.source === source
+      })
+      if (index < 0) throw new Error(`未找到已配置插件：${source}`)
 
-    const current = snapshot.settings.packages[index]
-    const state =
-      typeof current === 'string'
-        ? 'enabled'
-        : isPlainObject(current) && typeof current.source === 'string'
-          ? loadState(current as PackageObject)
-          : 'custom'
-    if (state === 'custom') {
-      throw new Error('该插件使用了自定义资源过滤，请在原始配置中调整')
-    }
-    if ((enabled && state === 'enabled') || (!enabled && state === 'disabled')) return
-
-    if (enabled) {
-      if (typeof current === 'string') return
-      const next = { ...current }
-      delete next.autoload
-      snapshot.settings.packages[index] = next
-    } else {
-      snapshot.settings.packages[index] =
+      const current = snapshot.settings.packages[index]
+      const state =
         typeof current === 'string'
-          ? { source: current, autoload: false }
-          : { ...current, autoload: false }
-    }
+          ? 'enabled'
+          : isPlainObject(current) && typeof current.source === 'string'
+            ? loadState(current as PackageObject)
+            : 'custom'
+      if (state === 'custom') {
+        throw new Error('该插件使用了自定义资源过滤，请在原始配置中调整')
+      }
+      if ((enabled && state === 'enabled') || (!enabled && state === 'disabled')) return
 
-    const latestRaw = await readTextFile(settingsPath)
-    if (latestRaw !== snapshot.raw) throw new Error('Pi 配置已被外部修改，请刷新后重试')
-    await writeTextFileSafe(settingsPath, `${JSON.stringify(snapshot.settings, null, 2)}\n`)
+      if (enabled) {
+        if (typeof current === 'string') return
+        const next = { ...current }
+        delete next.autoload
+        snapshot.settings.packages[index] = next
+      } else {
+        snapshot.settings.packages[index] =
+          typeof current === 'string'
+            ? { source: current, autoload: false }
+            : { ...current, autoload: false }
+      }
+
+      const latestRaw = await readTextFile(settingsPath)
+      if (latestRaw !== snapshot.raw) throw new Error('Pi 配置已被外部修改，请刷新后重试')
+      await writeTextFileSafe(settingsPath, `${JSON.stringify(snapshot.settings, null, 2)}\n`)
+    })
   })
 }
 

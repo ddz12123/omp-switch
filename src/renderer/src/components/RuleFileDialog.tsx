@@ -8,6 +8,7 @@ import type { AgentId, RuleFileInfo } from '@shared/types'
 import { loadMonaco } from '../lib/monaco'
 import { errorMessage } from '../stores/app'
 import { Button } from './ui/button'
+import ConfirmDialog from './ConfirmDialog'
 import {
   Dialog,
   DialogContent,
@@ -44,6 +45,15 @@ export default function RuleFileDialog({
   const [text, setText] = useState(file.content)
   /** 预览面板开关（默认两栏，可关闭成纯编辑） */
   const [previewOpen, setPreviewOpen] = useState(true)
+  // ── 未保存修改保护（B1）：ESC/取消时若有改动需确认 ──
+  const [open, setOpen] = useState(true)
+  const [guardOpen, setGuardOpen] = useState(false)
+  /** 与磁盘原文对比（改回原文也算未修改） */
+  const dirty = text !== file.content
+  const requestClose = (): void => {
+    if (dirty) setGuardOpen(true)
+    else onClose()
+  }
 
   // ref callback：容器挂载/卸载时同步就绪状态（setState 在 commit 阶段，不触发 lint 规则）
   const bindContainer = useCallback((el: HTMLDivElement | null): void => {
@@ -119,12 +129,23 @@ export default function RuleFileDialog({
   })
 
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) requestClose()
+        else setOpen(next)
+      }}
+    >
       <DialogContent className="flex h-[78vh] max-h-[calc(100dvh-2rem)] flex-col gap-3 overflow-hidden sm:max-w-4xl">
         <DialogHeader>
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
-              <DialogTitle>{file.name}</DialogTitle>
+              <DialogTitle>
+                {file.name}
+                {dirty && (
+                  <span className="text-muted-foreground ml-2 text-xs font-normal">未保存</span>
+                )}
+              </DialogTitle>
               <DialogDescription className="font-mono text-xs">{file.path}</DialogDescription>
             </div>
             <div className="flex shrink-0 items-center gap-2">
@@ -211,7 +232,7 @@ export default function RuleFileDialog({
           </p>
         )}
         <DialogFooter className="shrink-0 pt-2 pb-1">
-          <Button type="button" variant="outline" onClick={onClose}>
+          <Button type="button" variant="outline" onClick={requestClose}>
             取消
           </Button>
           <Button type="button" disabled={!editorReady || saving} onClick={() => void handleSave()}>
@@ -219,6 +240,18 @@ export default function RuleFileDialog({
             {saving ? '保存中…' : '保存'}
           </Button>
         </DialogFooter>
+        {guardOpen && (
+          <ConfirmDialog
+            title="放弃未保存的修改？"
+            description={`「${file.name}」的修改尚未写入，放弃后将无法恢复。`}
+            confirmLabel="放弃修改"
+            onConfirm={() => {
+              setGuardOpen(false)
+              onClose()
+            }}
+            onClose={() => setGuardOpen(false)}
+          />
+        )}
       </DialogContent>
     </Dialog>
   )

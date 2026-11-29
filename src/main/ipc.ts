@@ -24,6 +24,7 @@ import {
 } from './agents'
 import { fetchRemoteModels } from './remoteModels'
 import { getCliVersions } from './cliVersion'
+import { exportConfigBackup, importConfigBackup } from './configBackup'
 import {
   changeConfigDir,
   getAppConfigPath,
@@ -211,7 +212,7 @@ export function registerIpc(refreshTray: () => void): void {
     fetchRemoteModels(payload)
   )
 
-  handle('cli:versions', () => getCliVersions())
+  handle('cli:versions', (_e, force?: boolean) => getCliVersions(force === true))
 
   /** 本机存在的 omp 命名 profile 列表 */
   handle('omp-profiles:list', () => listOmpProfiles())
@@ -295,6 +296,36 @@ export function registerIpc(refreshTray: () => void): void {
 
   handle('app-config:show-in-folder', async () => {
     shell.showItemInFolder(await getAppConfigPath())
+  })
+
+  /** 导出配置备份（pi/OMP 模型与角色 + 应用配置打包为 zip），取消返回 null */
+  handle('config:export', async (e) => {
+    const win = BrowserWindow.fromWebContents(e.sender)
+    const options = {
+      title: '保存配置备份',
+      defaultPath: `omp-switch-backup-${new Date().toISOString().slice(0, 10)}.zip`,
+      filters: [{ name: 'ZIP', extensions: ['zip'] }]
+    }
+    const result = win
+      ? await dialog.showSaveDialog(win, options)
+      : await dialog.showSaveDialog(options)
+    if (result.canceled || !result.filePath) return null
+    return exportConfigBackup(result.filePath)
+  })
+
+  /** 从备份 zip 恢复配置（写盘前 .bak 备份），取消返回 null */
+  handle('config:import', async (e) => {
+    const win = BrowserWindow.fromWebContents(e.sender)
+    const options = {
+      title: '选择配置备份文件',
+      properties: ['openFile'] as 'openFile'[],
+      filters: [{ name: 'ZIP', extensions: ['zip'] }]
+    }
+    const result = win
+      ? await dialog.showOpenDialog(win, options)
+      : await dialog.showOpenDialog(options)
+    if (result.canceled || result.filePaths.length === 0) return null
+    return importConfigBackup(result.filePaths[0])
   })
 
   /** 弹目录选择框并迁移配置，取消时返回 null，成功返回新的 config.json 路径 */

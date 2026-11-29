@@ -6,6 +6,7 @@ import type { AgentId, ConfigFileKind, RawConfigFile } from '@shared/types'
 import { loadMonaco, type MonacoLanguage } from '../lib/monaco'
 import { errorMessage } from '../stores/app'
 import { Button } from './ui/button'
+import ConfirmDialog from './ConfirmDialog'
 import {
   Dialog,
   DialogContent,
@@ -47,6 +48,14 @@ export default function ConfigFileDialog({
   const [editorError, setEditorError] = useState<string | null>(null)
   const [editorReady, setEditorReady] = useState(false)
   const [saving, setSaving] = useState(false)
+  // ── 未保存修改保护（B1）：ESC/取消时若有改动需确认 ──
+  const [open, setOpen] = useState(true)
+  const [dirty, setDirty] = useState(false)
+  const [guardOpen, setGuardOpen] = useState(false)
+  const requestClose = (): void => {
+    if (dirty) setGuardOpen(true)
+    else onClose()
+  }
 
   const loadFile = useCallback(async (): Promise<void> => {
     setLoading(true)
@@ -94,6 +103,10 @@ export default function ConfigFileDialog({
         })
         // Ctrl/Cmd + S 直接保存
         editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => saveRef.current())
+        // 内容变化时同步 dirty 态（改回原文也算未修改）
+        editor.onDidChangeModelContent(() => {
+          setDirty((editor?.getValue() ?? '') !== file.content)
+        })
         editorRef.current = editor
         setEditorReady(true)
         editor.focus()
@@ -131,10 +144,21 @@ export default function ConfigFileDialog({
   })
 
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) requestClose()
+        else setOpen(next)
+      }}
+    >
       <DialogContent className="flex h-[78vh] max-h-[calc(100dvh-2rem)] flex-col gap-3 overflow-hidden sm:max-w-3xl">
         <DialogHeader>
-          <DialogTitle>{title}</DialogTitle>
+          <DialogTitle>
+            {title}
+            {dirty && (
+              <span className="text-muted-foreground ml-2 text-xs font-normal">未保存</span>
+            )}
+          </DialogTitle>
           <DialogDescription className="font-mono text-xs">
             {file?.path ?? (loading ? '加载中…' : '尚未读取配置文件')}
           </DialogDescription>
@@ -167,7 +191,7 @@ export default function ConfigFileDialog({
           </p>
         )}
         <DialogFooter className="shrink-0 pt-2 pb-1">
-          <Button type="button" variant="outline" onClick={onClose}>
+          <Button type="button" variant="outline" onClick={requestClose}>
             取消
           </Button>
           <Button
@@ -179,6 +203,18 @@ export default function ConfigFileDialog({
             {saving ? '保存中…' : '保存'}
           </Button>
         </DialogFooter>
+        {guardOpen && (
+          <ConfirmDialog
+            title="放弃未保存的修改？"
+            description="编辑器中的内容尚未写入配置文件，放弃后将无法恢复。"
+            confirmLabel="放弃修改"
+            onConfirm={() => {
+              setGuardOpen(false)
+              onClose()
+            }}
+            onClose={() => setGuardOpen(false)}
+          />
+        )}
       </DialogContent>
     </Dialog>
   )

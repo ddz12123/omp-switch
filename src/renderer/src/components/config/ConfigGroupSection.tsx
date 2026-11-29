@@ -15,7 +15,7 @@ export default function ConfigGroupSection({
   onChange
 }: ConfigGroupSectionProps): React.JSX.Element {
   return (
-    <section className="border-border/60 bg-card rounded-xl border p-5">
+    <section className="bg-card rounded-xl border border-black/[0.06] p-5 dark:border-white/[0.08]">
       <h3 className="text-sm font-semibold">{group.label}</h3>
       {group.desc && <p className="text-muted-foreground mt-0.5 text-xs">{group.desc}</p>}
       <div className="mt-4 flex flex-col gap-4">

@@ -9,6 +9,7 @@ import {
   FolderPlus,
   LayoutList,
   ListChecks,
+  Loader2,
   RefreshCw,
   Search,
   Trash2
@@ -60,6 +61,9 @@ export default function SessionsPage({ onBack }: { onBack?: () => void }): React
   const [roots, setRoots] = useState<SessionRootInfo[]>([])
   const [sessions, setSessions] = useState<SessionMeta[]>([])
   const [loading, setLoading] = useState(true)
+  /** 列表读取失败时的页内错误态（不能伪装成空态让用户误以为没有会话） */
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [refreshing, setRefreshing] = useState(false)
   const [query, setQuery] = useState('')
   const [source, setSource] = useState<SourceFilter>('all')
   const [grouping, setGrouping] = useState<Grouping>('project')
@@ -69,24 +73,42 @@ export default function SessionsPage({ onBack }: { onBack?: () => void }): React
   const [activeFilePath, setActiveFilePath] = useState<string | null>(null)
   /** 待确认删除的文件路径集合（单个或批量），null 表示无待确认 */
   const [pendingDelete, setPendingDelete] = useState<string[] | null>(null)
+  /** 大列表渐进渲染上限，避免几千会话一次性铺满 DOM */
+  const [renderLimit, setRenderLimit] = useState(200)
   const addSessionCustomDir = useApp((state) => state.addSessionCustomDir)
 
-  const load = useCallback(
-    (): Promise<void> =>
-      Promise.all([window.api.sessionRoots(), window.api.listSessions()])
-        .then(([r, s]) => {
-          setRoots(r)
-          setSessions(s)
-        })
-        .catch((error: unknown) => {
-          toast.error(`读取会话失败：${errorMessage(error)}`)
-        })
-        .finally(() => setLoading(false)),
-    []
-  )
+  /** 纯数据加载：不管理刷新按钮反馈，全部 setState 都在 promise 回调里 */
+  const load = useCallback((): Promise<void> => {
+    return Promise.all([window.api.sessionRoots(), window.api.listSessions()])
+      .then(([r, s]) => {
+        setRoots(r)
+        setSessions(s)
+        setLoadError(null)
+      })
+      .catch((error: unknown) => {
+        // 错误同时进页内状态，避免只 toast 一闪、页面停留在「暂无会话」的误导
+        setLoadError(`读取会话失败：${errorMessage(error)}`)
+        toast.error(`读取会话失败：${errorMessage(error)}`)
+      })
+      .finally(() => {
+        setLoading(false)
+      })
+  }, [])
+
+  /** 手动刷新：按钮转圈 + 禁用（事件处理器里 setState，无 lint 约束） */
+  const handleRefresh = (): void => {
+    setRefreshing(true)
+    void load().finally(() => setRefreshing(false))
+  }
 
   useEffect(() => {
     void load()
+  }, [load])
+
+  // 页面驻留期间每 30 秒静默刷新：CLI 正在跑、新会话不断产生时列表自动增长
+  useEffect(() => {
+    const timer = window.setInterval(() => void load(), 30_000)
+    return () => window.clearInterval(timer)
   }, [load])
 
   const searched = useMemo(() => {
@@ -198,9 +220,24 @@ export default function SessionsPage({ onBack }: { onBack?: () => void }): React
     await load()
   }
 
+  /** 渐进渲染：按分组顺序消费渲染预算，折叠组不占预算 */
+  const renderPlan = useMemo(() => {
+    let budget = renderLimit
+    const rendered: { group: SessionGroup; visibleSessions: SessionMeta[] }[] = []
+    for (const group of groups) {
+      const isCollapsed = collapsed.has(group.key)
+      const take = isCollapsed ? 0 : Math.max(0, Math.min(group.sessions.length, budget))
+      budget -= take
+      rendered.push({ group, visibleSessions: group.sessions.slice(0, take) })
+    }
+    return rendered
+  }, [groups, collapsed, renderLimit])
+  const renderedCount = renderPlan.reduce((sum, entry) => sum + entry.visibleSessions.length, 0)
+  const hasMore = visible.length > renderedCount
+
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-hidden">
-      <div className="flex shrink-0 items-start justify-between gap-3">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-hidden pb-4">
+      <div className="flex shrink-0 flex-wrap items-start justify-between gap-3">
         <div className="flex items-center gap-3">
           <Button
             variant="outline"
@@ -223,9 +260,9 @@ export default function SessionsPage({ onBack }: { onBack?: () => void }): React
             <FolderPlus />
             添加目录
           </Button>
-          <Button variant="outline" size="sm" onClick={() => void load()}>
-            <RefreshCw />
-            刷新
+          <Button variant="outline" size="sm" disabled={refreshing} onClick={handleRefresh}>
+            <RefreshCw className={cn(refreshing && 'animate-spin')} />
+            {refreshing ? '刷新中…' : '刷新'}
           </Button>
         </div>
       </div>
@@ -250,7 +287,7 @@ export default function SessionsPage({ onBack }: { onBack?: () => void }): React
             <Button
               variant={multiSelect ? 'default' : 'outline'}
               size="icon"
-              className="size-9 shrink-0"
+              className="size-8 shrink-0"
               title={multiSelect ? '退出多选' : '多选删除'}
               onClick={() => (multiSelect ? exitMultiSelect() : setMultiSelect(true))}
             >
@@ -278,7 +315,7 @@ export default function SessionsPage({ onBack }: { onBack?: () => void }): React
               <Button
                 variant={grouping === 'project' ? 'default' : 'outline'}
                 size="icon"
-                className="size-7"
+                className="size-8"
                 title="按项目分组"
                 onClick={() => setGrouping('project')}
               >
@@ -287,7 +324,7 @@ export default function SessionsPage({ onBack }: { onBack?: () => void }): React
               <Button
                 variant={grouping === 'time' ? 'default' : 'outline'}
                 size="icon"
-                className="size-7"
+                className="size-8"
                 title="按时间分组"
                 onClick={() => setGrouping('time')}
               >
@@ -318,48 +355,79 @@ export default function SessionsPage({ onBack }: { onBack?: () => void }): React
             </div>
           )}
 
-          <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto pr-1 pb-4">
+          <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto pr-1 pb-6">
             {loading ? (
-              <div className="text-muted-foreground py-16 text-center text-sm">加载中…</div>
+              <div className="text-muted-foreground flex items-center justify-center gap-2 py-16 text-sm">
+                <Loader2 className="size-4 animate-spin" />
+                正在扫描会话…
+              </div>
+            ) : loadError ? (
+              <div className="border-destructive/25 bg-destructive/8 text-destructive flex flex-col items-center gap-3 rounded-xl border py-14 text-sm">
+                <span className="max-w-56 break-all text-center">{loadError}</span>
+                <Button variant="outline" size="sm" onClick={() => void load()}>
+                  <RefreshCw />
+                  重试
+                </Button>
+              </div>
             ) : groups.length === 0 ? (
-              <div className="text-muted-foreground py-16 text-center text-sm">
+              <div className="text-muted-foreground rounded-lg border border-dashed py-16 text-center text-sm">
                 {sessions.length === 0 ? '暂无会话' : '没有匹配的会话'}
               </div>
             ) : (
-              groups.map((group) => {
-                // 单会话项目不再各占一条组头：项目路径已在卡片第二行，归属照样清楚
-                const showHeader =
-                  grouping === 'time' ||
-                  group.sessions.length > 1 ||
-                  group.key === UNCLASSIFIED_GROUP
-                const isCollapsed = showHeader && collapsed.has(group.key)
-                return (
-                  <div key={group.key} className="mb-2 last:mb-0">
-                    {showHeader && (
-                      <div className="bg-background sticky top-0 z-20 py-1.5">
-                        <button
-                          type="button"
-                          onClick={() => toggleGroup(group.key)}
-                          aria-expanded={!isCollapsed}
-                          className="text-muted-foreground hover:text-foreground flex w-full items-center gap-1.5 px-1 text-left transition-colors"
-                        >
-                          {isCollapsed ? (
-                            <ChevronRight className="size-3 shrink-0" />
-                          ) : (
-                            <ChevronDown className="size-3 shrink-0" />
-                          )}
-                          <span className="min-w-0 flex-1 truncate text-[11px] font-medium">
-                            {group.label}
-                          </span>
-                          <span className="text-[11px] tabular-nums opacity-70">
-                            {group.sessions.length}
-                          </span>
-                        </button>
+              <>
+                {renderPlan.map(({ group, visibleSessions }) => {
+                  // 单会话项目不再各占一条组头：项目路径已在卡片第二行，归属照样清楚
+                  const showHeader =
+                    grouping === 'time' ||
+                    group.sessions.length > 1 ||
+                    group.key === UNCLASSIFIED_GROUP
+                  const isCollapsed = showHeader && collapsed.has(group.key)
+                  if (isCollapsed) {
+                    return (
+                      <div key={group.key} className="mb-2 last:mb-0">
+                        {showHeader && (
+                          <div className="bg-background sticky top-0 z-20 py-1.5">
+                            <button
+                              type="button"
+                              onClick={() => toggleGroup(group.key)}
+                              aria-expanded={false}
+                              className="text-muted-foreground hover:text-foreground flex w-full items-center gap-1.5 px-1 text-left transition-colors"
+                            >
+                              <ChevronRight className="size-3 shrink-0" />
+                              <span className="min-w-0 flex-1 truncate text-[11px] font-medium">
+                                {group.label}
+                              </span>
+                              <span className="text-[11px] tabular-nums opacity-70">
+                                {group.sessions.length}
+                              </span>
+                            </button>
+                          </div>
+                        )}
                       </div>
-                    )}
-                    {!isCollapsed && (
+                    )
+                  }
+                  return (
+                    <div key={group.key} className="mb-2 last:mb-0">
+                      {showHeader && (
+                        <div className="bg-background sticky top-0 z-20 py-1.5">
+                          <button
+                            type="button"
+                            onClick={() => toggleGroup(group.key)}
+                            aria-expanded
+                            className="text-muted-foreground hover:text-foreground flex w-full items-center gap-1.5 px-1 text-left transition-colors"
+                          >
+                            <ChevronDown className="size-3 shrink-0" />
+                            <span className="min-w-0 flex-1 truncate text-[11px] font-medium">
+                              {group.label}
+                            </span>
+                            <span className="text-[11px] tabular-nums opacity-70">
+                              {group.sessions.length}
+                            </span>
+                          </button>
+                        </div>
+                      )}
                       <div className="flex flex-col gap-2 pt-1">
-                        {group.sessions.map((s) => {
+                        {visibleSessions.map((s) => {
                           const isActive = s.filePath === activeFilePath
                           return (
                             <div
@@ -393,7 +461,7 @@ export default function SessionsPage({ onBack }: { onBack?: () => void }): React
                                   {s.title}
                                 </span>
                                 <span className="text-muted-foreground flex min-w-0 items-center gap-2 text-[11px]">
-                                  <span className="min-w-0 flex-1 truncate" title={s.cwd}>
+                                  <span className="min-w-0 flex-1 truncate font-mono" title={s.cwd}>
                                     {s.cwd || '—'}
                                   </span>
                                   <span className="shrink-0">{relativeTime(s.updatedAt)}</span>
@@ -406,10 +474,20 @@ export default function SessionsPage({ onBack }: { onBack?: () => void }): React
                           )
                         })}
                       </div>
-                    )}
-                  </div>
-                )
-              })
+                    </div>
+                  )
+                })}
+                {hasMore && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="mt-1 w-full"
+                    onClick={() => setRenderLimit((limit) => limit + 200)}
+                  >
+                    显示更多（已显示 {renderedCount} / {visible.length}）
+                  </Button>
+                )}
+              </>
             )}
           </div>
         </div>

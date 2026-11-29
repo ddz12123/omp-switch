@@ -118,7 +118,8 @@ function PluginCard({
   let updateClass = ''
   if (plugin.updateState === 'available') {
     updateLabel = plugin.latestVersion ? `可更新 ${plugin.latestVersion}` : '有更新'
-    updateClass = 'border-transparent bg-sky-500/15 text-sky-700 dark:text-sky-300'
+    // 「可更新」语义色与 Skills 页/更新角标一致用 amber
+    updateClass = 'border-transparent bg-amber-500/15 text-amber-700 dark:text-amber-300'
   } else if (plugin.updateState === 'current') {
     updateLabel = '已是最新'
     updateClass = 'border-transparent bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
@@ -150,7 +151,10 @@ function PluginCard({
               {SOURCE_LABEL[plugin.sourceKind]}
             </Badge>
             {!plugin.installed && (
-              <Badge variant="destructive" className="text-[10px]">
+              <Badge
+                variant="outline"
+                className="border-destructive/30 text-destructive text-[10px]"
+              >
                 安装缺失
               </Badge>
             )}
@@ -347,9 +351,10 @@ export default function PiPluginsPage(): React.JSX.Element {
   const [refreshing, setRefreshing] = useState(false)
   const [checkingUpdates, setCheckingUpdates] = useState(false)
   const [busy, setBusy] = useState<BusyOperation | null>(null)
-  /** 安装/更新/卸载的实时输出进度（此前这条通道整条链路无人订阅） */
+  /** 安装/更新/卸载的实时输出进度（此前这条通道整条链路无人订阅），以弹框呈现 */
   const [operation, setOperation] = useState<OperationProgress | null>(null)
-  const operationTimerRef = useRef<number | undefined>(undefined)
+  /** 用户手动关闭进度弹框后置 true；新操作开始时自动复位重新弹出 */
+  const [opDismissed, setOpDismissed] = useState(false)
   const [installOpen, setInstallOpen] = useState(false)
   const [installMode, setInstallMode] = useState<InstallMode>('search')
   const [installSource, setInstallSource] = useState('')
@@ -379,10 +384,12 @@ export default function PiPluginsPage(): React.JSX.Element {
       .finally(() => setLoading(false))
   }, [])
 
-  // 订阅主进程插件操作的实时输出；completed/failed 的成功失败提示由 perform 的 IPC 结果统一 toast
+  // 订阅主进程插件操作的实时输出；completed/failed 的成功失败提示由 perform 的 IPC 结果统一 toast。
+  // 切换开关（toggle）是秒级操作，不自动弹进度框，走开关自身的 busy 态即可。
   useEffect(
     () =>
       window.api.onPiPluginOperation((event) => {
+        if (event.kind !== 'toggle' && event.status === 'started') setOpDismissed(false)
         setOperation((prev) => {
           const sameOp = prev !== null && prev.kind === event.kind && prev.source === event.source
           const output =
@@ -397,14 +404,8 @@ export default function PiPluginsPage(): React.JSX.Element {
     []
   )
 
-  // 操作结束后进度面板停留 4 秒再消失，让用户看得到最终输出
-  useEffect(() => {
-    if (operation && (operation.status === 'completed' || operation.status === 'failed')) {
-      window.clearTimeout(operationTimerRef.current)
-      operationTimerRef.current = window.setTimeout(() => setOperation(null), 4000)
-    }
-  }, [operation])
-  useEffect(() => () => window.clearTimeout(operationTimerRef.current), [])
+  const opRunning =
+    operation !== null && (operation.status === 'started' || operation.status === 'output')
 
   const updateCount =
     result?.plugins.filter((plugin) => plugin.updateState === 'available').length ?? 0
@@ -543,7 +544,7 @@ export default function PiPluginsPage(): React.JSX.Element {
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" size="sm" onClick={() => setRawConfigOpen(true)}>
             <FileCode2 />
-            编辑配置
+            编辑配置文件
           </Button>
           <Button
             variant="outline"
@@ -569,36 +570,6 @@ export default function PiPluginsPage(): React.JSX.Element {
           <span className="break-all">{warning}</span>
         </div>
       ))}
-
-      {operation && (
-        <div className="border-border/60 bg-card supports-[backdrop-filter]:bg-card/85 flex shrink-0 flex-col gap-2 rounded-xl border px-4 py-3">
-          <div className="flex items-center gap-2 text-sm">
-            {operation.status === 'completed' ? (
-              <CheckCircle2 className="size-4 text-emerald-600 dark:text-emerald-400" />
-            ) : operation.status === 'failed' ? (
-              <CircleAlert className="text-destructive size-4" />
-            ) : (
-              <Loader2 className="text-primary size-4 animate-spin" />
-            )}
-            <span className="font-medium">
-              {OPERATION_LABEL[operation.kind]}
-              {operation.source ? ` · ${operation.source}` : ''}
-            </span>
-            <span className="text-muted-foreground text-xs">
-              {operation.status === 'completed'
-                ? '已完成'
-                : operation.status === 'failed'
-                  ? '失败'
-                  : '执行中…'}
-            </span>
-          </div>
-          {operation.output && (
-            <pre className="bg-muted/50 text-muted-foreground max-h-32 overflow-y-auto rounded-lg px-3 py-2 font-mono text-[11px] leading-relaxed break-all whitespace-pre-wrap">
-              {operation.output}
-            </pre>
-          )}
-        </div>
-      )}
 
       <div className="border-border flex items-center gap-1 border-b">
         <button
@@ -637,12 +608,12 @@ export default function PiPluginsPage(): React.JSX.Element {
         <>
           <div className="flex flex-wrap items-center gap-2">
             <div className="relative min-w-52 flex-1 sm:max-w-sm">
-              <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2" />
+              <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2" />
               <Input
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
                 placeholder="搜索名称、来源或描述"
-                className="pl-9"
+                className="pl-8"
                 aria-label="搜索已安装插件"
               />
             </div>
@@ -840,13 +811,13 @@ export default function PiPluginsPage(): React.JSX.Element {
               <div className="flex h-full min-h-0 flex-col gap-3">
                 <div className="flex shrink-0 gap-2">
                   <div className="relative flex-1">
-                    <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2" />
+                    <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2" />
                     <Input
                       value={searchQuery}
                       onChange={(event) => setSearchQuery(event.target.value)}
                       onKeyDown={(event) => event.key === 'Enter' && void handleSearchPlugins()}
                       placeholder="搜索插件名称或功能"
-                      className="pl-9"
+                      className="pl-8"
                       autoFocus
                     />
                   </div>
@@ -987,6 +958,55 @@ export default function PiPluginsPage(): React.JSX.Element {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* 操作进度弹框：安装/更新/卸载时自动弹出，完成后保留结果直到用户关闭 */}
+      {operation && (
+        <Dialog open={!opDismissed} onOpenChange={(open) => !open && setOpDismissed(true)}>
+          <DialogContent className="sm:max-w-lg">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                {opRunning ? (
+                  <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                ) : operation.status === 'completed' ? (
+                  <CheckCircle2
+                    className="size-4 text-emerald-600 dark:text-emerald-400"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <CircleAlert className="text-destructive size-4" aria-hidden="true" />
+                )}
+                {OPERATION_LABEL[operation.kind]}
+              </DialogTitle>
+              <DialogDescription className="truncate font-mono">
+                {operation.source ?? ''}
+              </DialogDescription>
+            </DialogHeader>
+            {operation.output ? (
+              <pre className="bg-muted/50 text-muted-foreground max-h-64 overflow-y-auto rounded-lg px-3 py-2 font-mono text-xs leading-relaxed break-all whitespace-pre-wrap">
+                {operation.output}
+              </pre>
+            ) : (
+              <div className="text-muted-foreground text-sm">正在准备…</div>
+            )}
+            <DialogFooter className="shrink-0 pt-2 pb-1">
+              {opRunning ? (
+                <>
+                  <span className="text-muted-foreground mr-auto self-center text-xs">
+                    执行中，完成后会提示结果
+                  </span>
+                  <Button variant="outline" onClick={() => setOpDismissed(true)}>
+                    后台运行
+                  </Button>
+                </>
+              ) : (
+                <Button onClick={() => setOpDismissed(true)}>
+                  {operation.status === 'completed' ? '完成' : '关闭'}
+                </Button>
+              )}
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
 
       {removing && (
         <ConfirmDialog

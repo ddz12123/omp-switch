@@ -365,10 +365,25 @@ export interface McpTargetError {
   message: string
 }
 
+/** 直接写在 Agent mcp.json 里、不在中央库的服务器（列表页可见、可一键收编） */
+export interface McpUnmanagedServer {
+  name: string
+  /** 首个拥有该服务器的 Agent 配置内容（收编时写入中央库） */
+  config: McpServerConfig
+  agents: AgentId[]
+}
+
 /** MCP 列表和各 Agent 配置的独立读取错误。 */
 export interface McpListResult {
   servers: McpServerInfo[]
   targetErrors: McpTargetError[]
+  /** 未纳管的服务器（仅存在于 agent mcp.json） */
+  unmanaged: McpUnmanagedServer[]
+}
+
+/** MCP 保存/删除结果：warnings 为被跳过的损坏目标说明 */
+export interface McpWriteResult {
+  warnings: string[]
 }
 
 /** 新增/编辑 MCP 定义及其目标 Agent 的单次事务提交参数。 */
@@ -566,6 +581,16 @@ export interface SessionTranscript {
 
 /** pi 的思考等级（pi 文档：defaultThinkingLevel） */
 export const EFFORT_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
+
+/** 技能更新检查结果：失败仓库显式上报，不再静默吞掉导致「全部最新」的误导 */
+export interface SkillUpdateCheckResult {
+  /** 有更新的技能目录名 */
+  updated: string[]
+  /** 与安装时快照不一致（本地有过修改）的技能目录名 */
+  modified: string[]
+  /** 检查失败的仓库及原因 */
+  failed: Array<{ repo: string; message: string }>
+}
 
 /** omp 额外支持 auto：由模型能力自动裁定思考深度（见 omp CLI_THINKING_LEVELS） */
 export const OMP_EFFORT_LEVELS = [...EFFORT_LEVELS, 'auto'] as const

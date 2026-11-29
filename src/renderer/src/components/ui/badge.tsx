@@ -12,7 +12,8 @@ const badgeVariants = cva(
         secondary: 'border-transparent bg-secondary text-secondary-foreground',
         destructive: 'border-transparent bg-destructive text-white dark:bg-destructive/60',
         outline: 'text-foreground',
-        success: 'border-transparent bg-primary text-primary-foreground'
+        // 成功/启用态：半透明绿，与 Skills / 插件页的「已安装」徽章同一语义色
+        success: 'border-transparent bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
       }
     },
     defaultVariants: {

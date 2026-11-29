@@ -59,6 +59,12 @@ function skillRepoUrl(skill: SkillInfo): string | null {
   return `https://github.com/${skill.repo}/tree/${skill.branch}${skill.path ? `/${skill.path}` : ''}`
 }
 
+/**
+ * 更新检查结果的模块级缓存：检查要逐仓库下载 zipball，成本高，
+ * 离开技能页再回来不丢结果（更新/修改后同步失效对应条目）。
+ */
+let cachedUpdateState: { updates: Set<string>; modified: Set<string> } | null = null
+
 /** 编辑单个仓库的小弹框：改地址/分支，保存时重新校验 */
 function EditRepoDialog({
   repo,
@@ -200,7 +206,7 @@ function RepoManagerView({ onBack }: { onBack: () => void }): React.JSX.Element 
       {/* 仓库列表区滚动，上方表头/表单固定 */}
       <div className="min-h-0 flex-1 overflow-y-auto pb-6">
         {skillsRepos.length === 0 ? (
-          <div className="text-muted-foreground max-w-2xl rounded-xl border border-dashed py-12 text-center text-sm">
+          <div className="text-muted-foreground max-w-2xl rounded-xl border border-dashed py-16 text-center text-sm">
             还没有添加仓库，试试 anthropics/skills
           </div>
         ) : (
@@ -208,7 +214,7 @@ function RepoManagerView({ onBack }: { onBack: () => void }): React.JSX.Element 
             {skillsRepos.map((repo) => (
               <div
                 key={repo.repo}
-                className="bg-card flex items-center gap-2.5 rounded-xl border border-black/[0.06] px-4 py-2.5 shadow-xs dark:border-white/[0.08]"
+                className="bg-card flex items-center gap-2.5 rounded-xl border border-black/[0.06] px-4 py-2.5 shadow-xs transition-shadow duration-200 hover:shadow-sm dark:border-white/[0.08]"
               >
                 <FolderGit2 className="text-muted-foreground size-4 shrink-0" />
                 <span className="min-w-0 flex-1 truncate font-mono text-sm">{repo.repo}</span>
@@ -220,7 +226,7 @@ function RepoManagerView({ onBack }: { onBack: () => void }): React.JSX.Element 
                 <Button
                   variant="ghost"
                   size="icon"
-                  className="text-muted-foreground hover:text-foreground size-7"
+                  className="text-muted-foreground hover:text-foreground size-8"
                   title="在浏览器中打开仓库"
                   onClick={() => void window.api.openExternal(`https://github.com/${repo.repo}`)}
                 >
@@ -229,7 +235,7 @@ function RepoManagerView({ onBack }: { onBack: () => void }): React.JSX.Element 
                 <Button
                   variant="ghost"
                   size="icon"
-                  className="text-muted-foreground hover:text-foreground size-7"
+                  className="text-muted-foreground hover:text-foreground size-8"
                   title="编辑仓库"
                   onClick={() => setEditing(repo)}
                 >
@@ -238,7 +244,7 @@ function RepoManagerView({ onBack }: { onBack: () => void }): React.JSX.Element 
                 <Button
                   variant="ghost"
                   size="icon"
-                  className="text-muted-foreground hover:text-destructive size-7"
+                  className="text-muted-foreground hover:text-destructive size-8"
                   title="移除仓库（不影响已安装技能）"
                   onClick={() => setRemoving(repo.repo)}
                 >
@@ -332,8 +338,13 @@ function SkillsShPanel({
 
   const handleUninstall = async (skill: { name: string; dir: string }): Promise<void> => {
     try {
-      await window.api.deleteSkill(skill.dir)
+      const result = await window.api.deleteSkill(skill.dir)
       toast.success(`已卸载技能 ${skill.name}`)
+      if (result.kept.length > 0) {
+        toast.warning(
+          `这些 Agent 目录中的同名技能与中央库不一致，已保留：${result.kept.join('、')}`
+        )
+      }
       onInstalled()
     } catch (error) {
       toast.error(`卸载失败：${errorMessage(error)}`)
@@ -380,7 +391,7 @@ function SkillsShPanel({
             return (
               <div
                 key={key}
-                className="bg-card flex flex-col rounded-xl border border-black/[0.06] p-4 shadow-xs dark:border-white/[0.08]"
+                className="bg-card flex flex-col rounded-xl border border-black/[0.06] p-4 shadow-xs transition-shadow duration-200 hover:shadow-sm dark:border-white/[0.08]"
               >
                 <div className="flex items-start justify-between gap-2">
                   <span className="truncate text-sm font-semibold">{item.name}</span>
@@ -528,8 +539,13 @@ function BrowseTab({
 
   const handleUninstall = async (skill: { name: string; dir: string }): Promise<void> => {
     try {
-      await window.api.deleteSkill(skill.dir)
+      const result = await window.api.deleteSkill(skill.dir)
       toast.success(`已卸载技能 ${skill.name}`)
+      if (result.kept.length > 0) {
+        toast.warning(
+          `这些 Agent 目录中的同名技能与中央库不一致，已保留：${result.kept.join('、')}`
+        )
+      }
       onInstalled()
     } catch (error) {
       toast.error(`卸载失败：${errorMessage(error)}`)
@@ -682,7 +698,7 @@ function BrowseTab({
             return (
               <div
                 key={key}
-                className="bg-card flex flex-col rounded-xl border border-black/[0.06] p-4 shadow-xs dark:border-white/[0.08]"
+                className="bg-card flex flex-col rounded-xl border border-black/[0.06] p-4 shadow-xs transition-shadow duration-200 hover:shadow-sm dark:border-white/[0.08]"
               >
                 <div className="flex items-start justify-between gap-2">
                   <span className="truncate text-sm font-semibold">{card.name}</span>
@@ -778,7 +794,13 @@ export default function SkillsPage({ onBack }: { onBack?: () => void }): React.J
   /** 正在切换同步的 "dir/agent"，防止连点 */
   const [toggling, setToggling] = useState<string | null>(null)
   /** 检查更新后，有更新的技能目录名集合 */
-  const [updates, setUpdates] = useState<Set<string>>(new Set())
+  const [updates, setUpdates] = useState<Set<string>>(() => cachedUpdateState?.updates ?? new Set())
+  /** 与安装时快照不一致（本地被修改）的技能目录名 */
+  const [modified, setModified] = useState<Set<string>>(
+    () => cachedUpdateState?.modified ?? new Set()
+  )
+  /** 待确认覆盖本地修改的技能 */
+  const [pendingUpdate, setPendingUpdate] = useState<SkillInfo | null>(null)
   const [checkingUpdates, setCheckingUpdates] = useState(false)
   /** 正在更新的技能目录名，防止连点 */
   const [updating, setUpdating] = useState<string | null>(null)
@@ -816,7 +838,10 @@ export default function SkillsPage({ onBack }: { onBack?: () => void }): React.J
     const key = `${skill.dir}/${agentId}`
     setToggling(key)
     try {
-      await window.api.setSkillSync(skill.dir, agentId, enabled)
+      const result = await window.api.setSkillSync(skill.dir, agentId, enabled)
+      if (result.kept) {
+        toast.warning('Agent 目录中的同名技能与中央库内容不一致，已保留该目录，请手工处理')
+      }
       await load()
     } catch (error) {
       toast.error(`${enabled ? '同步' : '取消同步'}失败：${errorMessage(error)}`)
@@ -827,8 +852,13 @@ export default function SkillsPage({ onBack }: { onBack?: () => void }): React.J
 
   const handleDelete = async (skill: SkillInfo): Promise<void> => {
     try {
-      await window.api.deleteSkill(skill.dir)
+      const result = await window.api.deleteSkill(skill.dir)
       toast.success(`已删除技能 ${skill.name}`)
+      if (result.kept.length > 0) {
+        toast.warning(
+          `这些 Agent 目录中的同名技能与中央库不一致，已保留：${result.kept.join('、')}`
+        )
+      }
       await load()
     } catch (error) {
       toast.error(`删除失败：${errorMessage(error)}`)
@@ -843,9 +873,21 @@ export default function SkillsPage({ onBack }: { onBack?: () => void }): React.J
   const handleCheckUpdates = async (): Promise<void> => {
     setCheckingUpdates(true)
     try {
-      const dirs = await window.api.checkSkillUpdates()
-      setUpdates(new Set(dirs))
-      toast.success(dirs.length ? `发现 ${dirs.length} 个技能有更新` : '所有技能都是最新的')
+      const result = await window.api.checkSkillUpdates()
+      setUpdates(new Set(result.updated))
+      setModified(new Set(result.modified))
+      cachedUpdateState = { updates: new Set(result.updated), modified: new Set(result.modified) }
+      // 检查失败的仓库显式上报，不给「全部最新」的误导
+      if (result.failed.length > 0) {
+        toast.warning(`有 ${result.failed.length} 个仓库检查失败`, {
+          description: result.failed.map((item) => `${item.repo}：${item.message}`).join('\n')
+        })
+      }
+      if (result.updated.length > 0) {
+        toast.success(`发现 ${result.updated.length} 个技能有更新`)
+      } else if (result.failed.length === 0) {
+        toast.success('所有技能都是最新的')
+      }
     } catch (error) {
       toast.error(`检查更新失败：${errorMessage(error)}`)
     } finally {
@@ -853,16 +895,27 @@ export default function SkillsPage({ onBack }: { onBack?: () => void }): React.J
     }
   }
 
-  const handleUpdate = async (skill: SkillInfo): Promise<void> => {
+  /** 有本地修改的技能先确认再更新，防止一键覆盖用户的自定义内容 */
+  const handleUpdate = (skill: SkillInfo): void => {
+    if (modified.has(skill.dir)) {
+      setPendingUpdate(skill)
+      return
+    }
+    void runUpdate(skill)
+  }
+
+  const runUpdate = async (skill: SkillInfo): Promise<void> => {
     setUpdating(skill.dir)
     try {
       await window.api.updateSkill(skill.dir)
       toast.success(`已更新技能 ${skill.name}`)
-      setUpdates((prev) => {
-        const next = new Set(prev)
-        next.delete(skill.dir)
-        return next
-      })
+      const nextUpdates = new Set(updates)
+      nextUpdates.delete(skill.dir)
+      const nextModified = new Set(modified)
+      nextModified.delete(skill.dir)
+      setUpdates(nextUpdates)
+      setModified(nextModified)
+      cachedUpdateState = { updates: nextUpdates, modified: nextModified }
       await load()
     } catch (error) {
       toast.error(`更新失败：${errorMessage(error)}`)
@@ -939,7 +992,7 @@ export default function SkillsPage({ onBack }: { onBack?: () => void }): React.J
               onClick={() => void window.api.showSkillsDirInFolder()}
             >
               <FolderOpen />
-              打开目录
+              打开技能目录
             </Button>
             <Button
               variant="outline"
@@ -994,7 +1047,7 @@ export default function SkillsPage({ onBack }: { onBack?: () => void }): React.J
             {skills.map((skill) => (
               <div
                 key={skill.dir}
-                className="bg-card flex flex-col rounded-xl border border-black/[0.06] p-4 shadow-xs dark:border-white/[0.08]"
+                className="bg-card flex flex-col rounded-xl border border-black/[0.06] p-4 shadow-xs transition-shadow duration-200 hover:shadow-sm dark:border-white/[0.08]"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex min-w-0 items-center gap-1.5">
@@ -1063,8 +1116,12 @@ export default function SkillsPage({ onBack }: { onBack?: () => void }): React.J
                       size="sm"
                       className="shrink-0"
                       disabled={updating === skill.dir}
-                      title="更新到最新版本"
-                      onClick={() => void handleUpdate(skill)}
+                      title={
+                        modified.has(skill.dir)
+                          ? '更新到最新版本（该技能有本地修改，更新将覆盖）'
+                          : '更新到最新版本'
+                      }
+                      onClick={() => handleUpdate(skill)}
                     >
                       {updating === skill.dir ? <Loader2 className="animate-spin" /> : <Download />}
                       更新
@@ -1092,6 +1149,16 @@ export default function SkillsPage({ onBack }: { onBack?: () => void }): React.J
           description="会先取消它在所有 Agent 的同步，再从中央存储目录删除，且不可恢复。"
           onConfirm={() => void handleDelete(deleting)}
           onClose={() => setDeleting(null)}
+        />
+      )}
+
+      {pendingUpdate && (
+        <ConfirmDialog
+          title={`更新技能「${pendingUpdate.name}」？`}
+          description="该技能在安装后有本地修改，更新会用仓库最新版本整体覆盖（包括你改过的内容），且不可恢复。"
+          confirmLabel="覆盖更新"
+          onConfirm={() => void runUpdate(pendingUpdate)}
+          onClose={() => setPendingUpdate(null)}
         />
       )}
     </div>

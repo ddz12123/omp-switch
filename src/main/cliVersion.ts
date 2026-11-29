@@ -134,13 +134,21 @@ async function getLatestVersion(pkg: string): Promise<string> {
   }
 }
 
+/** 版本检测结果缓存：每次进「关于」不重复跑 CLI（本地版本命令 + npm 请求都很慢），「刷新」force 绕过 */
+let versionCache: { at: number; result: CliVersionInfo[] } | null = null
+const VERSION_CACHE_TTL = 5 * 60 * 1000
+
 /**
  * 检测所有已登记 CLI 的版本信息：并行取「本地当前版本」与「npm 最新版本」，
  * 二者互不阻塞（本地未安装仍能显示最新版，拉取失败仍能显示当前版）。
+ * 结果缓存 5 分钟；force=true（设置页「刷新」按钮）绕过缓存重跑。
  */
-export async function getCliVersions(): Promise<CliVersionInfo[]> {
+export async function getCliVersions(force = false): Promise<CliVersionInfo[]> {
+  if (!force && versionCache && Date.now() - versionCache.at < VERSION_CACHE_TTL) {
+    return versionCache.result
+  }
   const adapters = listAdapters().filter((a) => CLI_SPECS[a.id])
-  return Promise.all(
+  const result = await Promise.all(
     adapters.map(async (adapter) => {
       const spec = CLI_SPECS[adapter.id]
       const info: CliVersionInfo = {
@@ -171,4 +179,6 @@ export async function getCliVersions(): Promise<CliVersionInfo[]> {
       return info
     })
   )
+  versionCache = { at: Date.now(), result }
+  return result
 }

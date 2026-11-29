@@ -6,7 +6,9 @@ import type {
   McpSaveRequest,
   McpServerConfig,
   McpServerInfo,
-  McpTargetError
+  McpTargetError,
+  McpUnmanagedServer,
+  McpWriteResult
 } from '../shared/types'
 import type { AgentAdapter } from './agents/types'
 import { isPlainObject } from './agents/types'
@@ -256,7 +258,7 @@ function targetError(adapter: AgentAdapter, error: unknown): McpTargetError {
   }
 }
 
-/** 列出中央库全部服务器、实际启用状态和独立的 Agent 配置错误。 */
+/** 列出中央库全部服务器、实际启用状态、独立的 Agent 配置错误与未纳管服务器。 */
 export async function listMcpServers(): Promise<McpListResult> {
   const storeSnapshot = await readMcpFile(await storePath())
   const store = serversOf(storeSnapshot.root, storeSnapshot.path)
@@ -269,6 +271,28 @@ export async function listMcpServers(): Promise<McpListResult> {
     } catch (error) {
       targetErrors.push(targetError(adapter, error))
     }
+  }
+
+  const storeNames = new Set(Object.keys(store))
+  // 收集只存在于 agent mcp.json 的服务器（如由 `omp mcp add` / 手工编辑添加），
+  // UI 展示并可一键收编进中央库
+  const unmanagedAgents = new Map<string, AgentId[]>()
+  for (const adapter of listAdapters()) {
+    const snapshot = agentRoots.get(adapter.id)
+    if (!snapshot) continue
+    for (const name of Object.keys(serversOf(snapshot.root, snapshot.path))) {
+      if (storeNames.has(name)) continue
+      const agents = unmanagedAgents.get(name) ?? []
+      if (!agents.includes(adapter.id)) agents.push(adapter.id)
+      unmanagedAgents.set(name, agents)
+    }
+  }
+  const unmanaged: McpUnmanagedServer[] = []
+  for (const [name, agents] of unmanagedAgents) {
+    const snapshot = agentRoots.get(agents[0])
+    if (!snapshot) continue
+    const config = serversOf(snapshot.root, snapshot.path)[name]
+    if (config) unmanaged.push({ name, config, agents })
   }
 
   const servers: McpServerInfo[] = Object.entries(store)
@@ -286,11 +310,11 @@ export async function listMcpServers(): Promise<McpListResult> {
     }))
     .sort((a, b) => a.name.localeCompare(b.name))
 
-  return { servers, targetErrors }
+  return { servers, targetErrors, unmanaged }
 }
 
 /** 新增/编辑/改名，并在同一事务中提交中央库和全部 Agent 启用状态。 */
-export async function saveMcpServer(request: McpSaveRequest): Promise<void> {
+export async function saveMcpServer(request: McpSaveRequest): Promise<McpWriteResult> {
   if (!isPlainObject(request)) throw new Error('MCP 保存参数必须是对象')
   const originalName = typeof request.originalName === 'string' ? request.originalName : null
   const name = typeof request.name === 'string' ? request.name.trim() : ''
@@ -298,6 +322,7 @@ export async function saveMcpServer(request: McpSaveRequest): Promise<void> {
   validateServerConfig(name, config)
   const desired = desiredAgentSet(request.agents)
 
+  const warnings: string[] = []
   await withConfigLock(async () => {
     const storeSnapshot = await readMcpFile(await storePath())
     const storeServers = { ...serversOf(storeSnapshot.root, storeSnapshot.path) }
@@ -314,9 +339,15 @@ export async function saveMcpServer(request: McpSaveRequest): Promise<void> {
     setServers(storeRoot, storeServers)
     const plans: McpWritePlan[] = [{ snapshot: storeSnapshot, root: storeRoot }]
 
-    // 写入前先读取并校验全部目标，任何一个损坏都不会产生部分提交。
+    // 写入前先读取并校验各目标；损坏的目标跳过（不阻塞其它健康目标），在结果里警告
     for (const adapter of listAdapters()) {
-      const snapshot = await readMcpFile(adapter.mcpPath)
+      let snapshot: McpSnapshot
+      try {
+        snapshot = await readMcpFile(adapter.mcpPath)
+      } catch (error) {
+        warnings.push(`${adapter.label} 的 mcp.json 损坏，本次未写入该目标：${messageOf(error)}`)
+        continue
+      }
       const nextRoot = cloneRoot(snapshot.root)
       const currentServers = serversOf(snapshot.root, snapshot.path)
       const nextServers = { ...currentServers }
@@ -351,12 +382,14 @@ export async function saveMcpServer(request: McpSaveRequest): Promise<void> {
 
     await commitTransaction(plans)
   })
+  return { warnings }
 }
 
 /** 删除服务器：中央库、所有 Agent 定义和 OMP selector 在同一事务中提交。 */
-export async function deleteMcpServer(name: string): Promise<void> {
+export async function deleteMcpServer(name: string): Promise<McpWriteResult> {
   if (typeof name !== 'string' || name.trim() === '') throw new Error('MCP 服务器名称不能为空')
 
+  const warnings: string[] = []
   await withConfigLock(async () => {
     const storeSnapshot = await readMcpFile(await storePath())
     const storeRoot = cloneRoot(storeSnapshot.root)
@@ -366,7 +399,15 @@ export async function deleteMcpServer(name: string): Promise<void> {
     const plans: McpWritePlan[] = [{ snapshot: storeSnapshot, root: storeRoot }]
 
     for (const adapter of listAdapters()) {
-      const snapshot = await readMcpFile(adapter.mcpPath)
+      let snapshot: McpSnapshot
+      try {
+        snapshot = await readMcpFile(adapter.mcpPath)
+      } catch (error) {
+        warnings.push(
+          `${adapter.label} 的 mcp.json 损坏，该目标中的定义未删除：${messageOf(error)}`
+        )
+        continue
+      }
       const nextRoot = cloneRoot(snapshot.root)
       const nextServers = { ...serversOf(snapshot.root, snapshot.path) }
       delete nextServers[name]
@@ -377,6 +418,7 @@ export async function deleteMcpServer(name: string): Promise<void> {
 
     await commitTransaction(plans)
   })
+  return { warnings }
 }
 
 /** 启用/停用单个目标；即使单文件写入失败，也恢复其事务前内容。 */

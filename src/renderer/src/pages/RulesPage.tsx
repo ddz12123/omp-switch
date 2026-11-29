@@ -50,7 +50,7 @@ export default function RulesPage(): React.JSX.Element {
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-5">
-      <div className="flex shrink-0 items-center justify-between">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-y-2">
         <h2 className="text-lg font-semibold">
           全局规则
           <span className="text-muted-foreground ml-2 text-sm font-normal">
@@ -75,7 +75,7 @@ export default function RulesPage(): React.JSX.Element {
             return (
               <div
                 key={file.name}
-                className="border-border/60 bg-card flex items-center gap-4 rounded-xl border p-4"
+                className="bg-card flex items-center gap-4 rounded-xl border border-black/[0.06] p-4 transition-shadow duration-200 hover:shadow-sm dark:border-white/[0.08]"
               >
                 <div className="bg-muted text-muted-foreground flex size-10 shrink-0 items-center justify-center rounded-lg">
                   {file.kind === 'sticky' ? (

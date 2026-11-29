@@ -231,6 +231,23 @@ const pendingWorkerRequests = new Map<
   { resolve: (value: unknown) => void; reject: (error: Error) => void }
 >()
 
+/** 托盘常驻场景下空闲 worker 白占一个线程堆，空闲一段时间后 terminate，下次请求懒重建 */
+const WORKER_IDLE_MS = 5 * 60 * 1000
+let workerIdleTimer: NodeJS.Timeout | null = null
+
+function scheduleWorkerIdleTerminate(): void {
+  if (workerIdleTimer) clearTimeout(workerIdleTimer)
+  workerIdleTimer = setTimeout(() => {
+    workerIdleTimer = null
+    // 有在途请求则不杀，该请求结束后会再次调度
+    if (pendingWorkerRequests.size > 0) return
+    const w = worker
+    worker = null
+    void w?.terminate().catch(() => {})
+  }, WORKER_IDLE_MS)
+  workerIdleTimer.unref?.()
+}
+
 /** worker 文件路径：打包后解包到 app.asar.unpacked，规避 asar 内 Worker 加载的兼容风险 */
 function sessionWorkerPath(): string {
   return join(__dirname, 'sessionWorker.js').replace('app.asar', 'app.asar.unpacked')
@@ -290,6 +307,8 @@ async function withWorker<T>(
       error
     )
     return fallback()
+  } finally {
+    scheduleWorkerIdleTerminate()
   }
 }
 

@@ -11,6 +11,7 @@ import {
   Trash2
 } from 'lucide-react'
 import type { Provider } from '@shared/types'
+import { toast } from 'sonner'
 import { useApp } from '../stores/app'
 import { getWebsite, removeWebsite, setWebsite } from '../lib/websites'
 import { agentLabel, otherAgentOf, uniqueName } from '../lib/providerTransfer'
@@ -88,7 +89,22 @@ export default function ProvidersPage(): React.JSX.Element {
     const next = { ...providers }
     delete next[name]
     const ok = await saveProviders(next, `已删除供应商「${name}」`)
-    if (ok) removeWebsite(agent, name)
+    if (!ok) return
+    removeWebsite(agent, name)
+    // 引用该供应商的角色一并移除映射，避免配置里留下悬空引用导致 CLI 运行报错
+    const affected = Object.entries(switchState.roles).filter(([, a]) => a.provider === name)
+    if (affected.length === 0) return
+    const roles = { ...switchState.roles }
+    for (const [role] of affected) delete roles[role]
+    const okRoles = await saveSwitch(
+      { ...switchState, roles },
+      `已移除角色映射：${affected.map(([role]) => role).join('、')}`
+    )
+    if (!okRoles) {
+      toast.error(
+        `供应商已删除，但角色 ${affected.map(([role]) => role).join('、')} 的映射移除失败，请在模型切换页手动处理`
+      )
+    }
   }
 
   /**
@@ -113,11 +129,61 @@ export default function ProvidersPage(): React.JSX.Element {
     if (ok && website) setWebsite(agent, newName, website)
   }
 
-  const handleSave = async (name: string, provider: Provider): Promise<boolean> => {
+  /**
+   * 供应商改名 / 模型 id 变更后联动同步角色引用：
+   * - 改名：引用旧名的角色切到新名
+   * - 模型 id 改名：按 dialog 传回的旧 id → 新 id 链条同步
+   * - 模型删除：引用角色重指到该供应商剩余的第一个模型；无剩余则提示手动处理
+   */
+  const syncRoleRefs = async (
+    original: string | null,
+    name: string,
+    modelRefs: { renamed: Array<[string, string]>; removedIds: string[] } | undefined,
+    fallbackModel?: string
+  ): Promise<void> => {
+    const renamed = modelRefs?.renamed ?? []
+    const removedIds = modelRefs?.removedIds ?? []
+    const renamedProvider = original !== null && original !== name
+    if (!renamedProvider && renamed.length === 0 && removedIds.length === 0) return
+    const roles = { ...switchState.roles }
+    const fallback = fallbackModel
+    const dangling: string[] = []
+    let changed = false
+    for (const [role, a] of Object.entries(switchState.roles)) {
+      if (a.provider !== (original ?? name)) continue
+      let model = a.model
+      for (const [oldId, newId] of renamed) {
+        if (model === oldId) model = newId
+      }
+      if (removedIds.includes(model)) {
+        if (fallback) model = fallback
+        else dangling.push(role)
+      }
+      if (model !== a.model || a.provider !== name) {
+        roles[role] = { ...a, provider: name, model }
+        changed = true
+      }
+    }
+    if (changed) await saveSwitch({ ...switchState, roles }, '已同步相关角色的模型引用')
+    if (dangling.length > 0) {
+      toast.warning(
+        `角色 ${dangling.join('、')} 引用的模型已被删除且该供应商已无剩余模型，请在模型切换页重新选择`
+      )
+    }
+  }
+
+  const handleSave = async (
+    name: string,
+    provider: Provider,
+    modelRefs?: { renamed: Array<[string, string]>; removedIds: string[] }
+  ): Promise<boolean> => {
     const next = { ...providers }
     if (editingName && editingName !== name) delete next[editingName]
     next[name] = provider
-    return saveProviders(next)
+    const ok = await saveProviders(next)
+    if (!ok) return false
+    await syncRoleRefs(editingName, name, modelRefs, provider.models?.[0]?.id)
+    return true
   }
 
   /** 另一个 Agent（pi ⇄ omp 互为唯一目标） */
@@ -143,7 +209,7 @@ export default function ProvidersPage(): React.JSX.Element {
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-5">
-      <div className="flex shrink-0 items-center justify-between">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-y-2">
         <h2 className="text-lg font-semibold">
           供应商
           <span className="text-muted-foreground ml-2 text-sm font-normal">
@@ -174,132 +240,130 @@ export default function ProvidersPage(): React.JSX.Element {
           还没有供应商，点击右上角「添加供应商」创建第一个
         </div>
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col gap-3">
-          <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-1 pb-6">
-            {providerNames.map((name) => {
-              const provider = providers[name]
-              const roles = usedBy(name)
-              const models = provider.models ?? []
-              const website = getWebsite(agent, name)
-              /** 所有角色都在用该供应商才算完全启用 */
-              const isActive = roleCount > 0 && roles.length === roleCount
-              return (
-                <div
-                  key={name}
-                  className={cn(
-                    'group bg-card flex items-center gap-4 rounded-xl border p-5 shadow-xs transition-all duration-200 [transition-timing-function:var(--ease-fluid)]',
-                    isActive
-                      ? 'border-primary/30 ring-primary/15 ring-1'
-                      : 'border-black/[0.06] hover:-translate-y-0.5 hover:shadow-md dark:border-white/[0.08]'
+        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-1 pb-6">
+          {providerNames.map((name) => {
+            const provider = providers[name]
+            const roles = usedBy(name)
+            const models = provider.models ?? []
+            const website = getWebsite(agent, name)
+            /** 所有角色都在用该供应商才算完全启用 */
+            const isActive = roleCount > 0 && roles.length === roleCount
+            return (
+              <div
+                key={name}
+                className={cn(
+                  'group bg-card flex items-center gap-4 rounded-xl border p-4 shadow-xs transition-all duration-200 [transition-timing-function:var(--ease-fluid)]',
+                  isActive
+                    ? 'border-primary/30 ring-primary/15 ring-1'
+                    : 'border-black/[0.06] hover:-translate-y-0.5 hover:shadow-md dark:border-white/[0.08]'
+                )}
+              >
+                {/* 字母头像 */}
+                <div className="bg-muted text-foreground/70 flex size-12 shrink-0 items-center justify-center rounded-xl border text-lg font-bold uppercase">
+                  {name.charAt(0)}
+                </div>
+
+                <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                  {/* flex-wrap：徽章放不下时换行，避免把唯一的可收缩项（名字）挤到 0 宽 */}
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <span className="truncate text-base font-semibold">{name}</span>
+                    {provider.api && (
+                      <Badge
+                        variant="secondary"
+                        className="text-muted-foreground px-2 text-xs font-normal"
+                      >
+                        {provider.api}
+                      </Badge>
+                    )}
+                    {roles.length > 0 && (
+                      <Badge
+                        variant="success"
+                        className="px-2 text-xs"
+                        title={`被角色 ${roles.join(' / ')} 引用`}
+                      >
+                        使用中 · {usedByLabel(roles)}
+                      </Badge>
+                    )}
+                  </div>
+                  {/* 有官网显示可点击链接；否则退回展示 baseUrl（纯文本，不是官网） */}
+                  {website ? (
+                    <button
+                      type="button"
+                      className="flex min-w-0 items-center gap-1 self-start text-sm text-sky-600 hover:underline dark:text-sky-400"
+                      title="在浏览器中打开官网"
+                      onClick={() => void window.api.openExternal(website)}
+                    >
+                      <span className="truncate">{website}</span>
+                      <ExternalLink className="size-3.5 shrink-0 opacity-0 transition-opacity group-hover:opacity-100" />
+                    </button>
+                  ) : (
+                    <span
+                      className="text-muted-foreground truncate font-mono text-sm"
+                      title="API 地址（编辑供应商可填写官网）"
+                    >
+                      {provider.baseUrl ?? '（未设置 baseUrl）'}
+                    </span>
                   )}
-                >
-                  {/* 字母头像 */}
-                  <div className="bg-muted text-foreground/70 flex size-12 shrink-0 items-center justify-center rounded-xl border text-lg font-bold uppercase">
-                    {name.charAt(0)}
-                  </div>
-
-                  <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-                    {/* flex-wrap：徽章放不下时换行，避免把唯一的可收缩项（名字）挤到 0 宽 */}
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                      <span className="truncate text-base font-semibold">{name}</span>
-                      {provider.api && (
-                        <Badge
-                          variant="secondary"
-                          className="text-muted-foreground px-2 text-xs font-normal"
-                        >
-                          {provider.api}
-                        </Badge>
-                      )}
-                      {roles.length > 0 && (
-                        <Badge
-                          variant="success"
-                          className="px-2 text-xs"
-                          title={`被角色 ${roles.join(' / ')} 引用`}
-                        >
-                          使用中 · {usedByLabel(roles)}
-                        </Badge>
-                      )}
-                    </div>
-                    {/* 有官网显示可点击链接；否则退回展示 baseUrl（纯文本，不是官网） */}
-                    {website ? (
-                      <button
-                        type="button"
-                        className="flex min-w-0 items-center gap-1 self-start text-sm text-sky-600 hover:underline dark:text-sky-400"
-                        title="在浏览器中打开官网"
-                        onClick={() => void window.api.openExternal(website)}
-                      >
-                        <span className="truncate">{website}</span>
-                        <ExternalLink className="size-3.5 shrink-0 opacity-0 transition-opacity group-hover:opacity-100" />
-                      </button>
-                    ) : (
-                      <span
-                        className="text-muted-foreground truncate font-mono text-sm"
-                        title="API 地址（编辑供应商可填写官网）"
-                      >
-                        {provider.baseUrl ?? '（未设置 baseUrl）'}
-                      </span>
-                    )}
-                    <div className="text-muted-foreground truncate font-mono text-xs">
-                      {models.length === 0 ? '暂无模型' : models.map((m) => m.id).join(' · ')}
-                    </div>
-                  </div>
-
-                  {/* 操作区：hover 浮现，避免视觉噪音 */}
-                  <div className="flex shrink-0 items-center gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
-                    {!isActive && (
-                      <Button
-                        size="sm"
-                        className="mr-1 rounded-full px-4"
-                        disabled={models.length === 0}
-                        title={models.length === 0 ? '请先添加模型' : '所有角色切换到该供应商'}
-                        onClick={() => enableProvider(name)}
-                      >
-                        <Play className="size-3.5" />
-                        启用
-                      </Button>
-                    )}
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="text-muted-foreground hover:text-foreground size-9"
-                      title="编辑"
-                      onClick={() => openEdit(name)}
-                    >
-                      <Pencil />
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="text-muted-foreground hover:text-foreground size-9"
-                      title="复制"
-                      onClick={() => void copyProvider(name)}
-                    >
-                      <Copy />
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="text-muted-foreground hover:text-foreground size-9"
-                      title={`复制到 ${agentLabel(otherAgent)}`}
-                      aria-label={`复制供应商 ${name} 到 ${agentLabel(otherAgent)}`}
-                      onClick={() => void openTransfer(name)}
-                    >
-                      <Send />
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="text-muted-foreground hover:text-destructive size-9"
-                      title="删除"
-                      onClick={() => setDeletingName(name)}
-                    >
-                      <Trash2 />
-                    </Button>
+                  <div className="text-muted-foreground truncate font-mono text-xs">
+                    {models.length === 0 ? '暂无模型' : models.map((m) => m.id).join(' · ')}
                   </div>
                 </div>
-              )
-            })}
-          </div>
+
+                {/* 操作区：hover 浮现，避免视觉噪音 */}
+                <div className="flex shrink-0 items-center gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
+                  {!isActive && (
+                    <Button
+                      size="sm"
+                      className="mr-1"
+                      disabled={models.length === 0}
+                      title={models.length === 0 ? '请先添加模型' : '所有角色切换到该供应商'}
+                      onClick={() => enableProvider(name)}
+                    >
+                      <Play className="size-3.5" />
+                      启用
+                    </Button>
+                  )}
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="text-muted-foreground hover:text-foreground size-8"
+                    title="编辑"
+                    onClick={() => openEdit(name)}
+                  >
+                    <Pencil />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="text-muted-foreground hover:text-foreground size-8"
+                    title="复制"
+                    onClick={() => void copyProvider(name)}
+                  >
+                    <Copy />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="text-muted-foreground hover:text-foreground size-8"
+                    title={`复制到 ${agentLabel(otherAgent)}`}
+                    aria-label={`复制供应商 ${name} 到 ${agentLabel(otherAgent)}`}
+                    onClick={() => void openTransfer(name)}
+                  >
+                    <Send />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="text-muted-foreground hover:text-destructive size-8"
+                    title="删除"
+                    onClick={() => setDeletingName(name)}
+                  >
+                    <Trash2 />
+                  </Button>
+                </div>
+              </div>
+            )
+          })}
         </div>
       )}
 
@@ -320,7 +384,7 @@ export default function ProvidersPage(): React.JSX.Element {
           title={`删除供应商「${deletingName}」？`}
           description={
             usedBy(deletingName).length > 0
-              ? `该供应商正被角色 ${usedBy(deletingName).join('、')} 引用，删除后这些角色将失效。`
+              ? `该供应商正被角色 ${usedBy(deletingName).join('、')} 引用，删除后将一并移除这些角色的模型映射（防止配置残留悬空引用）。`
               : '将从配置文件中移除该供应商（写入前自动备份 .bak）。'
           }
           onConfirm={() => void confirmDelete(deletingName)}

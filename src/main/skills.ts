@@ -1,4 +1,3 @@
-import { existsSync } from 'fs'
 import { cp, lstat, mkdir, readdir, readFile, realpath, rm, symlink, writeFile } from 'fs/promises'
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'path'
 import { createHash, randomUUID } from 'crypto'
@@ -9,6 +8,7 @@ import type {
   RemoteSkillInfo,
   RemoteSkillsResult,
   SkillInfo,
+  SkillUpdateCheckResult,
   SkillsListResult,
   SkillsShSkill,
   SkillSyncMode
@@ -280,7 +280,20 @@ function parseFrontmatter(content: string): { name?: string; description?: strin
   }
 }
 
-/** 目标是否已同步到该 Agent：软链接需真实指向中央仓库；真实目录须含 SKILL.md */
+/** copy 模式同步判定：目标 SKILL.md 与中央库一致才算已同步（过期副本/用户手工同名目录不算） */
+async function isCopyTargetInSync(source: string, target: string): Promise<boolean> {
+  try {
+    const [sourceManifest, targetManifest] = await Promise.all([
+      readFile(join(source, 'SKILL.md'), 'utf8'),
+      readFile(join(target, 'SKILL.md'), 'utf8')
+    ])
+    return sourceManifest === targetManifest
+  } catch {
+    return false
+  }
+}
+
+/** 目标是否已同步到该 Agent：软链接需真实指向中央仓库；copy 目录须内容一致 */
 async function isSyncedTo(
   storeDir: string,
   dirName: string,
@@ -293,7 +306,7 @@ async function isSyncedTo(
       const real = await realpath(target)
       return normalize(real).toLowerCase() === normalize(join(storeDir, dirName)).toLowerCase()
     }
-    return st.isDirectory() && existsSync(join(target, 'SKILL.md'))
+    return st.isDirectory() && isCopyTargetInSync(join(storeDir, dirName), target)
   } catch {
     return false
   }
@@ -320,23 +333,34 @@ async function assertReplaceableSyncTarget(target: string): Promise<void> {
   throw new Error(`${target} is not a replaceable skill target`)
 }
 
-/** Remove a synchronized target without following directory links or deleting unrelated data. */
-async function removeSyncTarget(target: string): Promise<void> {
+/**
+ * Remove a synchronized target without following directory links or deleting unrelated data.
+ * copy 目标内容与中央库不一致（用户自建/本地改过）时保留并返回 'kept'，绝不当垃圾删掉。
+ */
+async function removeSyncTarget(
+  storeDir: string,
+  dirName: string,
+  adapter: AgentAdapter
+): Promise<'removed' | 'kept' | 'missing'> {
+  const target = join(adapter.skillsDir, dirName)
   let targetStat: Awaited<ReturnType<typeof lstat>>
   try {
     targetStat = await lstat(target)
   } catch (error) {
-    if (isMissingError(error)) return
+    if (isMissingError(error)) return 'missing'
     throw error
   }
   if (targetStat.isSymbolicLink()) {
     await removePathNoFollow(target)
-    return
+    return 'removed'
   }
   if (targetStat.isDirectory()) {
     await assertReplaceableSyncTarget(target)
+    if (!isCopyTargetInSync(join(storeDir, dirName), target)) return 'kept'
     await removePathNoFollow(target)
+    return 'removed'
   }
+  return 'missing'
 }
 
 /** Prepare and atomically swap one Agent synchronization target, retaining the old target. */
@@ -423,35 +447,41 @@ export async function listSkills(): Promise<SkillsListResult> {
   return { dir, skills }
 }
 
-/** 同步 / 取消同步某技能到某 Agent */
+/** 同步 / 取消同步某技能到某 Agent。取消时若目标目录与中央库不一致则保留（kept=true）。 */
 export async function setSkillSync(
   dirName: string,
   agentId: AgentId,
   enabled: boolean
-): Promise<void> {
+): Promise<{ kept: boolean }> {
   assertDirName(dirName)
   const adapter = getAdapter(agentId)
   if (!enabled) {
-    await removeSyncTarget(join(adapter.skillsDir, dirName))
-    return
+    const storeDir = await getSkillsDir()
+    const result = await removeSyncTarget(storeDir, dirName, adapter)
+    return { kept: result === 'kept' }
   }
   const storeDir = await getSkillsDir()
   await syncSkill(storeDir, dirName, adapter, await getSyncMode())
+  return { kept: false }
 }
 
-/** 删除技能：先取消所有 Agent 的同步，再删中央仓库目录与 meta 记录 */
-export async function deleteSkill(dirName: string): Promise<void> {
+/** 删除技能：先取消所有 Agent 的同步，再删中央仓库目录与 meta 记录。
+ *  与中央库内容不一致的 copy 目标（用户自建/改过）会保留，在返回值里说明。 */
+export async function deleteSkill(dirName: string): Promise<{ kept: string[] }> {
   assertDirName(dirName)
-  for (const adapter of listAdapters()) {
-    await removeSyncTarget(join(adapter.skillsDir, dirName))
-  }
   const storeDir = await getSkillsDir()
+  const kept: string[] = []
+  for (const adapter of listAdapters()) {
+    const result = await removeSyncTarget(storeDir, dirName, adapter)
+    if (result === 'kept') kept.push(adapter.label)
+  }
   await rm(join(storeDir, dirName), { recursive: true, force: true })
   const meta = await readMeta(storeDir)
   if (meta[dirName]) {
     delete meta[dirName]
     await writeMeta(storeDir, meta)
   }
+  return { kept }
 }
 
 /** 切换同步方式后，把所有已同步的技能重建为新方式 */
@@ -654,9 +684,10 @@ export async function installSkills(
 
 /**
  * 检查已安装技能的更新：只查有来源仓库信息的技能，按 repo@branch 分组下载 zipball，
- * 比对本地与远程内容哈希，返回「有更新」的技能目录名列表。单个仓库失败不阻塞其他仓库。
+ * 比对本地与远程内容哈希。返回有更新/本地有修改的技能目录名与检查失败的仓库——
+ * 失败显式上报，避免网络受限时给用户「全部最新」的误导。
  */
-export async function checkSkillUpdates(): Promise<string[]> {
+export async function checkSkillUpdates(): Promise<SkillUpdateCheckResult> {
   const storeDir = await getSkillsDir()
   const { skills } = await listSkills()
   const meta = await readMeta(storeDir)
@@ -674,12 +705,15 @@ export async function checkSkillUpdates(): Promise<string[]> {
   }
 
   const outdated: string[] = []
+  const modified: string[] = []
+  const failed: SkillUpdateCheckResult['failed'] = []
   let metaChanged = false
   for (const { repo, branch, dirs } of groups.values()) {
     let entries: ReturnType<AdmZip['getEntries']>
     try {
       entries = await downloadRepoZip(repo, branch)
-    } catch {
+    } catch (error) {
+      failed.push({ repo: `${repo}@${branch}`, message: errorMessage(error) })
       continue
     }
     const rootPrefix = entries[0]?.entryName.split('/')[0] ?? ''
@@ -688,24 +722,25 @@ export async function checkSkillUpdates(): Promise<string[]> {
       const prefix = findSkillPrefix(entries, rootPrefix, dir, m?.path)
       if (!prefix) continue
       const remoteHash = hashZipSkillDir(entries, prefix)
-      // 本地哈希优先用 meta 缓存，缺失（老数据）则实时计算并回填
-      let localHash = m?.contentHash
-      if (!localHash) {
-        try {
-          localHash = await hashLocalSkillDir(join(storeDir, dir))
-          if (m) {
-            m.contentHash = localHash
-            metaChanged = true
-          }
-        } catch {
-          localHash = undefined
-        }
+      // 本地哈希实时计算（不用 meta 缓存）：缓存命中会掩盖「用户改过本地内容」
+      let currentHash: string | undefined
+      try {
+        currentHash = await hashLocalSkillDir(join(storeDir, dir))
+      } catch {
+        currentHash = undefined
       }
-      if (localHash !== remoteHash) outdated.push(dir)
+      // meta 缓存缺失（老数据）时回填安装时快照
+      if (m && !m.contentHash && currentHash) {
+        m.contentHash = currentHash
+        metaChanged = true
+      }
+      // 本地内容与安装时快照不一致 → 用户改过
+      if (currentHash && m?.contentHash && currentHash !== m.contentHash) modified.push(dir)
+      if (!currentHash || currentHash !== remoteHash) outdated.push(dir)
     }
   }
   if (metaChanged) await writeMeta(storeDir, meta)
-  return outdated
+  return { updated: outdated, modified, failed }
 }
 
 /** 更新单个技能：重新下载来源仓库覆盖本地目录，刷新哈希并重建原有同步 */

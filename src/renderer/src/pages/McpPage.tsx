@@ -16,6 +16,7 @@ import type {
   McpServerConfig,
   McpServerInfo,
   McpTargetError,
+  McpUnmanagedServer,
   McpTransport
 } from '@shared/types'
 import { AGENT_IDS } from '@shared/types'
@@ -147,6 +148,15 @@ function McpEditDialog({ original, onClose, onSaved }: McpEditDialogProps): Reac
       )
   )
   const [saving, setSaving] = useState(false)
+  // ── 未保存修改保护（B1）：ESC/取消时若有改动需确认 ──
+  const [open, setOpen] = useState(true)
+  const [guardOpen, setGuardOpen] = useState(false)
+  /** 任一编辑入口触发过即视为有修改（改回原值也按有修改处理，宁多提示不丢内容） */
+  const [touched, setTouched] = useState(false)
+  const requestClose = (): void => {
+    if (touched) setGuardOpen(true)
+    else onClose()
+  }
   const transport = typeOf(config)
 
   const syncStructuredState = (next: McpServerConfig): void => {
@@ -157,6 +167,7 @@ function McpEditDialog({ original, onClose, onSaved }: McpEditDialogProps): Reac
   }
 
   const replaceConfig = (next: McpServerConfig): void => {
+    setTouched(true)
     syncStructuredState(next)
     setJsonText(JSON.stringify(next, null, 2))
     setJsonError(null)
@@ -165,6 +176,7 @@ function McpEditDialog({ original, onClose, onSaved }: McpEditDialogProps): Reac
   }
 
   const updateField = (key: string, value: unknown): void => {
+    setTouched(true)
     const next = { ...config }
     if (value === undefined || value === '') delete next[key]
     else next[key] = value
@@ -222,6 +234,7 @@ function McpEditDialog({ original, onClose, onSaved }: McpEditDialogProps): Reac
   }
 
   const handleAdvancedChange = (value: string): void => {
+    setTouched(true)
     setJsonText(value)
     setFormError(null)
     try {
@@ -246,6 +259,7 @@ function McpEditDialog({ original, onClose, onSaved }: McpEditDialogProps): Reac
   }
 
   const toggleAgent = (id: AgentId): void => {
+    setTouched(true)
     setAgents((current) => {
       const next = new Set(current)
       if (next.has(id)) next.delete(id)
@@ -273,12 +287,13 @@ function McpEditDialog({ original, onClose, onSaved }: McpEditDialogProps): Reac
 
     setSaving(true)
     try {
-      await window.api.saveMcpServer({
+      const result = await window.api.saveMcpServer({
         originalName: original?.name ?? null,
         name: trimmedName,
         config: parsed as McpServerConfig,
         agents: AGENT_IDS.filter((id) => agents.has(id))
       })
+      if (result.warnings.length > 0) toast.warning(result.warnings.join('\n'))
       await onSaved()
       toast.success(original ? '已保存 MCP 服务器' : '已添加 MCP 服务器')
       onClose()
@@ -290,10 +305,21 @@ function McpEditDialog({ original, onClose, onSaved }: McpEditDialogProps): Reac
   }
 
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) requestClose()
+        else setOpen(next)
+      }}
+    >
       <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden sm:max-w-2xl">
         <DialogHeader>
-          <DialogTitle>{original ? `编辑 ${original.name}` : '添加 MCP 服务器'}</DialogTitle>
+          <DialogTitle>
+            {original ? `编辑 ${original.name}` : '添加 MCP 服务器'}
+            {touched && (
+              <span className="text-muted-foreground ml-2 text-xs font-normal">未保存</span>
+            )}
+          </DialogTitle>
           <DialogDescription>
             常用字段可直接编辑；高级 JSON 中未识别的扩展字段会原样保留。
           </DialogDescription>
@@ -327,7 +353,17 @@ function McpEditDialog({ original, onClose, onSaved }: McpEditDialogProps): Reac
               <Input
                 id="mcp-name"
                 value={name}
-                onChange={(event) => setName(event.target.value)}
+                onChange={(event) => {
+                  setTouched(true)
+                  setName(event.target.value)
+                }}
+                onKeyDown={(event) => {
+                  // 名称输入回车直接保存（与其他表单弹窗一致）
+                  if (event.key === 'Enter') {
+                    event.preventDefault()
+                    void handleSave()
+                  }
+                }}
                 placeholder="例如 context7"
                 autoFocus
               />
@@ -563,7 +599,7 @@ function McpEditDialog({ original, onClose, onSaved }: McpEditDialogProps): Reac
         </div>
 
         <DialogFooter className="shrink-0 pt-2 pb-1">
-          <Button type="button" variant="outline" onClick={onClose}>
+          <Button type="button" variant="outline" onClick={requestClose}>
             取消
           </Button>
           <Button
@@ -575,6 +611,19 @@ function McpEditDialog({ original, onClose, onSaved }: McpEditDialogProps): Reac
             保存
           </Button>
         </DialogFooter>
+
+        {guardOpen && (
+          <ConfirmDialog
+            title="放弃未保存的修改？"
+            description="该 MCP 服务器的修改尚未写入，放弃后将无法恢复。"
+            confirmLabel="放弃修改"
+            onConfirm={() => {
+              setGuardOpen(false)
+              onClose()
+            }}
+            onClose={() => setGuardOpen(false)}
+          />
+        )}
       </DialogContent>
     </Dialog>
   )
@@ -584,6 +633,8 @@ export default function McpPage({ onBack }: { onBack?: () => void }): React.JSX.
   const { statuses, agentOrder } = useApp()
   const [servers, setServers] = useState<McpServerInfo[]>([])
   const [targetErrors, setTargetErrors] = useState<McpTargetError[]>([])
+  /** 直接写在 agent mcp.json、不在中央库的服务器（可收编） */
+  const [unmanaged, setUnmanaged] = useState<McpUnmanagedServer[]>([])
   const [loadError, setLoadError] = useState<string | null>(null)
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({})
   const [loading, setLoading] = useState(true)
@@ -592,6 +643,8 @@ export default function McpPage({ onBack }: { onBack?: () => void }): React.JSX.
   const [deleting, setDeleting] = useState<McpServerInfo | null>(null)
   /** 正在切换的 "name/agent"，防止连点。 */
   const [toggling, setToggling] = useState<string | null>(null)
+  /** 正在收编的服务器名，防止连点 */
+  const [adopting, setAdopting] = useState<string | null>(null)
 
   const load = useCallback(async (): Promise<void> => {
     setLoading(true)
@@ -600,6 +653,7 @@ export default function McpPage({ onBack }: { onBack?: () => void }): React.JSX.
       const result = await window.api.listMcpServers()
       setServers(result.servers)
       setTargetErrors(result.targetErrors)
+      setUnmanaged(result.unmanaged)
     } catch (error) {
       setLoadError(`读取 MCP 中央库失败：${errorMessage(error)}`)
     } finally {
@@ -644,8 +698,9 @@ export default function McpPage({ onBack }: { onBack?: () => void }): React.JSX.
       return next
     })
     try {
-      await window.api.deleteMcpServer(server.name)
+      const result = await window.api.deleteMcpServer(server.name)
       toast.success(`已删除 ${server.name}`)
+      if (result.warnings.length > 0) toast.warning(result.warnings.join('\n'))
       await load()
     } catch (error) {
       setRowErrors((current) => ({
@@ -655,12 +710,32 @@ export default function McpPage({ onBack }: { onBack?: () => void }): React.JSX.
     }
   }
 
+  /** 收编未纳管服务器：把 agent mcp.json 里的定义写入中央库并接管同步 */
+  const handleAdopt = async (server: McpUnmanagedServer): Promise<void> => {
+    setAdopting(server.name)
+    try {
+      const result = await window.api.saveMcpServer({
+        originalName: null,
+        name: server.name,
+        config: server.config,
+        agents: server.agents
+      })
+      toast.success(`已收编 ${server.name} 到中央库`)
+      if (result.warnings.length > 0) toast.warning(result.warnings.join('\n'))
+      await load()
+    } catch (error) {
+      toast.error(`收编失败：${errorMessage(error)}`)
+    } finally {
+      setAdopting(null)
+    }
+  }
+
   const targetErrorFor = (agentId: AgentId): McpTargetError | undefined =>
     targetErrors.find((error) => error.agentId === agentId)
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-5">
-      <div className="flex shrink-0 items-center justify-between">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-y-2">
         <div className="flex items-center gap-3">
           <Button
             type="button"
@@ -689,17 +764,18 @@ export default function McpPage({ onBack }: { onBack?: () => void }): React.JSX.
             onClick={() => void window.api.showMcpInFolder()}
           >
             <FolderOpen />
-            打开目录
+            打开配置目录
           </Button>
           <Button
             type="button"
             variant="outline"
             size="sm"
             title="重新读取"
+            disabled={loading}
             onClick={() => void load()}
           >
-            <RefreshCw />
-            刷新
+            <RefreshCw className={loading ? 'animate-spin' : undefined} />
+            {loading ? '刷新中…' : '刷新'}
           </Button>
           <Button type="button" size="sm" onClick={() => setAddOpen(true)}>
             <Plus />
@@ -748,11 +824,16 @@ export default function McpPage({ onBack }: { onBack?: () => void }): React.JSX.
         </div>
       )}
 
-      <div className="min-h-0 flex-1 overflow-y-auto pb-2">
-        {loading && <div className="text-muted-foreground py-16 text-center text-sm">加载中…</div>}
+      <div className="min-h-0 flex-1 overflow-y-auto pr-1 pb-6">
+        {loading && (
+          <div className="text-muted-foreground flex items-center justify-center gap-2 py-16 text-sm">
+            <Loader2 className="size-4 animate-spin" />
+            加载中…
+          </div>
+        )}
 
         {!loading && !loadError && servers.length === 0 && (
-          <div className="text-muted-foreground rounded-xl border border-dashed py-16 text-center text-sm">
+          <div className="text-muted-foreground rounded-lg border border-dashed py-16 text-center text-sm">
             还没有 MCP 服务器。点击「添加 MCP」新建，把服务器统一管理并同步到各 Agent。
           </div>
         )}
@@ -761,7 +842,7 @@ export default function McpPage({ onBack }: { onBack?: () => void }): React.JSX.
           {servers.map((server) => (
             <div
               key={server.name}
-              className="bg-card rounded-xl border border-black/[0.06] px-4 py-3 shadow-xs dark:border-white/[0.08]"
+              className="bg-card rounded-xl border border-black/[0.06] p-4 shadow-xs transition-shadow duration-200 hover:shadow-sm dark:border-white/[0.08]"
             >
               <div className="flex items-center gap-4">
                 <div className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -771,7 +852,10 @@ export default function McpPage({ onBack }: { onBack?: () => void }): React.JSX.
                       {typeOf(server.config)}
                     </Badge>
                     {server.config.enabled === false && (
-                      <Badge variant="outline" className="text-[10px]">
+                      <Badge
+                        variant="outline"
+                        className="border-destructive/30 text-destructive text-[10px]"
+                      >
                         config disabled
                       </Badge>
                     )}
@@ -798,7 +882,11 @@ export default function McpPage({ onBack }: { onBack?: () => void }): React.JSX.
                         title={
                           targetError
                             ? `${status?.label ?? agentId} 配置读取失败：${targetError.message}`
-                            : `${enabled ? '停用' : '启用到'} ${status?.label ?? agentId}`
+                            : `${enabled ? '停用' : '启用到'} ${status?.label ?? agentId}（${
+                                agentId === 'omp'
+                                  ? 'OMP 停用加入 disabledServers，定义保留'
+                                  : 'Pi 停用将从其配置移除定义，启用时按中央库内容回写'
+                              }）`
                         }
                       >
                         <AgentIcon agent={agentId} className="size-4.5" />
@@ -854,6 +942,42 @@ export default function McpPage({ onBack }: { onBack?: () => void }): React.JSX.
                 ))}
             </div>
           ))}
+
+          {unmanaged.length > 0 && (
+            <div className="mt-4 flex flex-col gap-2">
+              <div className="text-muted-foreground text-xs leading-relaxed">
+                以下 {unmanaged.length} 个服务器只存在于 Agent 的 mcp.json（如由 CLI
+                命令或手工添加）， 不在中央库管理范围；收编后即可在此统一启停。
+              </div>
+              {unmanaged.map((server) => (
+                <div
+                  key={server.name}
+                  className="bg-muted/35 flex items-center gap-3 rounded-xl border border-dashed p-4"
+                >
+                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span className="truncate font-mono text-sm font-medium">{server.name}</span>
+                    <span className="text-muted-foreground flex items-center gap-1.5 text-xs">
+                      存在于
+                      {server.agents.map((agentId) => (
+                        <AgentIcon key={agentId} agent={agentId} className="size-3.5" />
+                      ))}
+                    </span>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={adopting === server.name}
+                    title="把该定义复制进中央库并接管同步"
+                    onClick={() => void handleAdopt(server)}
+                  >
+                    {adopting === server.name ? <Loader2 className="animate-spin" /> : <Plus />}
+                    收编到中央库
+                  </Button>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 

@@ -13,7 +13,7 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import type { AgentId, ModelDef, Provider } from '@shared/types'
-import { errorMessage } from '../stores/app'
+import { errorMessage, useApp } from '../stores/app'
 import { getWebsite, renameWebsite, setWebsite } from '../lib/websites'
 import { cn } from '../lib/utils'
 import { Button } from './ui/button'
@@ -155,7 +155,15 @@ interface ProviderDialogProps {
   originalName: string | null
   initial?: Provider
   existingNames: string[]
-  onSave: (name: string, provider: Provider) => Promise<boolean>
+  /**
+   * 保存供应商。modelRefs 为模型 id 变更记录（renamed：旧 id → 新 id；
+   * removedIds：被删除的模型 id），供调用方联动同步角色引用。
+   */
+  onSave: (
+    name: string,
+    provider: Provider,
+    modelRefs?: { renamed: Array<[string, string]>; removedIds: string[] }
+  ) => Promise<boolean>
   onClose: () => void
 }
 
@@ -361,6 +369,7 @@ function ModelFields({
             id={`${fieldId}-context`}
             type="number"
             inputMode="numeric"
+            min="0"
             value={model.contextWindow ?? ''}
             onChange={(e) => setNumber('contextWindow', e.target.value)}
             placeholder="255000"
@@ -380,6 +389,7 @@ function ModelFields({
             id={`${fieldId}-tokens`}
             type="number"
             inputMode="numeric"
+            min="0"
             value={model.maxTokens ?? ''}
             onChange={(e) => setNumber('maxTokens', e.target.value)}
             placeholder="32768"
@@ -485,6 +495,7 @@ function ModelFields({
               id={`${fieldId}-cost-${key}`}
               type="number"
               step="0.01"
+              min="0"
               value={(model.cost?.[key] as number | undefined) ?? ''}
               onChange={(event) => setCost(key, event.target.value)}
               placeholder="-"
@@ -527,6 +538,57 @@ export default function ProviderDialog({
   const [draft, setDraft] = useState<ModelDef | null>(null)
   const [draftError, setDraftError] = useState<string | null>(null)
   const nameRef = useRef<HTMLInputElement>(null)
+
+  // ── 未保存修改保护（B1）：ESC/取消时若有改动需确认 ──
+  const [open, setOpen] = useState(true)
+  const [guardOpen, setGuardOpen] = useState(false)
+  const initialSnapshot = useState(() => ({
+    name: originalName ?? '',
+    provider: cloneProvider(initial),
+    website: originalName ? getWebsite(agent, originalName) : '',
+    headers: jsonFieldValue(initial?.headers),
+    compat: jsonFieldValue(initial?.compat),
+    modelOverrides: jsonFieldValue(initial?.modelOverrides)
+  }))[0]
+  const dirty =
+    name !== initialSnapshot.name ||
+    website !== initialSnapshot.website ||
+    JSON.stringify(provider) !== JSON.stringify(initialSnapshot.provider) ||
+    headersText !== initialSnapshot.headers ||
+    compatText !== initialSnapshot.compat ||
+    modelOverridesText !== initialSnapshot.modelOverrides
+  /** 有改动时先弹确认再关闭；无改动直接关闭 */
+  const requestClose = (): void => {
+    if (dirty) setGuardOpen(true)
+    else onClose()
+  }
+
+  // ── 模型 id 变更跟踪（A3）：保存后由调用方联动同步角色引用 ──
+  /** 旧 id → 新 id 的改名链条（含多次改名 a→b→c 收敛为 a→c） */
+  const [renamed, setRenamed] = useState<Array<[string, string]>>([])
+  /** 被删除的模型 id（记录链条起点，角色引用的是最初的 id） */
+  const [removedIds, setRemovedIds] = useState<string[]>([])
+
+  const trackRename = (oldId: string, newId: string): void => {
+    if (!oldId || !newId || oldId === newId) return
+    setRenamed((prev) => {
+      // 该模型此前已改过名（a→b，现在 b→c）：把链条起点 a 的目标更新为 c
+      const chainKey = prev.find(([, v]) => v === oldId)?.[0] ?? oldId
+      const next = prev.filter(([k, v]) => k !== chainKey && v !== newId && k !== newId)
+      if (chainKey !== newId) next.push([chainKey, newId])
+      return next
+    })
+    // 新 id 若在删除列表里（删了又重新添加），撤销其删除记录
+    setRemovedIds((prev) => prev.filter((id) => id !== newId))
+  }
+
+  // ── 模型被角色引用提示（A3） ──
+  const { switchState } = useApp()
+  /** 引用当前正在编辑的供应商 + 指定模型 id 的角色列表 */
+  const rolesUsingModel = (modelId: string): string[] =>
+    Object.entries(switchState.roles)
+      .filter(([, a]) => a.provider === (originalName ?? name) && a.model === modelId)
+      .map(([role]) => role)
 
   const models = provider.models ?? []
   /** 发现弹框内的模型搜索：只影响勾选列表的可见项，搜索框固定不滚动 */
@@ -583,6 +645,9 @@ export default function ProviderDialog({
     const id = draft.id.trim()
     if (!id) return setDraftError('模型 id 不能为空')
     if (models.some((model) => model.id.trim() === id)) return setDraftError(`模型「${id}」已存在`)
+    // 重新添加同名模型：撤销其改名/删除记录，角色引用仍然有效
+    setRenamed((prev) => prev.filter(([, v]) => v !== id))
+    setRemovedIds((prev) => prev.filter((removed) => removed !== id))
     setModels([...models, { ...draft, id }])
     setDraft(null)
     toast.success(`已添加模型「${id}」，点击底部「保存」后写入配置`)
@@ -596,7 +661,14 @@ export default function ProviderDialog({
   }
 
   const removeModel = (index: number): void => {
+    const removed = models[index]?.id ?? ''
     setModels(models.filter((_, itemIndex) => itemIndex !== index))
+    if (removed) {
+      // 角色引用的是链条起点（改名前的 id），删除模型记为「起点被删」
+      const chainKey = renamed.find(([, v]) => v === removed)?.[0] ?? removed
+      setRenamed((prev) => prev.filter(([k, v]) => k !== chainKey && v !== removed))
+      setRemovedIds((prev) => [...new Set([...prev.filter((id) => id !== removed), chainKey])])
+    }
     setExpanded((current) =>
       current === null || current === index ? null : current > index ? current - 1 : current
     )
@@ -717,7 +789,11 @@ export default function ProviderDialog({
     setFormError(null)
     const trimmedName = name.trim()
     try {
-      const ok = await onSave(trimmedName, result.provider)
+      const modelRefs = {
+        renamed: renamed.filter(([from, to]) => from !== to),
+        removedIds
+      }
+      const ok = await onSave(trimmedName, result.provider, modelRefs)
       if (!ok) return setFormError('保存失败，请检查上方错误或应用日志后重试')
       if (originalName && originalName !== trimmedName)
         renameWebsite(agent, originalName, trimmedName)
@@ -731,7 +807,14 @@ export default function ProviderDialog({
   }
 
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        // ESC / 点遮罩：有未保存修改时先确认，防止长表单一键丢失
+        if (!next) requestClose()
+        else setOpen(next)
+      }}
+    >
       <DialogContent
         className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden sm:max-w-2xl"
         onOpenAutoFocus={(event) => {
@@ -758,6 +841,13 @@ export default function ProviderDialog({
                 onChange={(event) => {
                   setName(event.target.value)
                   setFormError(null)
+                }}
+                onKeyDown={(event) => {
+                  // 名称输入回车直接保存（与 AddRoleDialog 等表单弹窗一致）
+                  if (event.key === 'Enter') {
+                    event.preventDefault()
+                    void handleSave()
+                  }
                 }}
                 placeholder="如 openai"
               />
@@ -1035,6 +1125,7 @@ export default function ProviderDialog({
             {models.map((model, index) => {
               const isOpen = expanded === index
               const panelId = `provider-model-${index}`
+              const usedBy = rolesUsingModel(model.id)
               return (
                 <div
                   key={`${model.id}-${index}`}
@@ -1058,6 +1149,14 @@ export default function ProviderDialog({
                       <span className="min-w-0 flex-1 truncate font-mono text-sm">
                         {model.id || <span className="text-muted-foreground">未命名模型</span>}
                       </span>
+                      {usedBy.length > 0 && (
+                        <span
+                          className="text-muted-foreground shrink-0 text-[10px]"
+                          title={`角色 ${usedBy.join('、')} 正在引用该模型`}
+                        >
+                          被 {usedBy.join('/')} 引用
+                        </span>
+                      )}
                       {model.name && (
                         <span className="text-muted-foreground max-w-44 shrink-0 truncate text-xs">
                           {model.name}
@@ -1080,7 +1179,11 @@ export default function ProviderDialog({
                       variant="ghost"
                       size="icon"
                       className="text-destructive/80 hover:text-destructive size-8 shrink-0"
-                      title={`删除模型 ${model.id || '未命名模型'}`}
+                      title={
+                        usedBy.length > 0
+                          ? `删除模型（角色 ${usedBy.join('、')} 将重新指派）`
+                          : `删除模型 ${model.id || '未命名模型'}`
+                      }
                       aria-label={`删除模型 ${model.id || '未命名模型'}`}
                       onClick={() => setRemovingModel(index)}
                     >
@@ -1095,11 +1198,13 @@ export default function ProviderDialog({
                       <ModelFields
                         agent={agent}
                         model={model}
-                        onChange={(next) =>
+                        onChange={(next) => {
+                          // 改模型 id 时记录旧 id → 新 id，保存后联动同步角色引用
+                          if (next.id !== model.id) trackRename(model.id, next.id)
                           setModels(
                             models.map((item, itemIndex) => (itemIndex === index ? next : item))
                           )
-                        }
+                        }}
                       />
                     </div>
                   )}
@@ -1115,13 +1220,26 @@ export default function ProviderDialog({
           </p>
         )}
         <DialogFooter className="shrink-0 pt-2 pb-1">
-          <Button type="button" variant="outline" onClick={onClose}>
+          <Button type="button" variant="outline" onClick={requestClose}>
             取消
           </Button>
           <Button type="button" onClick={() => void handleSave()} disabled={saving}>
             {saving ? '保存中…' : '保存'}
           </Button>
         </DialogFooter>
+
+        {guardOpen && (
+          <ConfirmDialog
+            title="放弃未保存的修改？"
+            description="弹窗内的修改尚未写入配置文件，放弃后将无法恢复。"
+            confirmLabel="放弃修改"
+            onConfirm={() => {
+              setGuardOpen(false)
+              onClose()
+            }}
+            onClose={() => setGuardOpen(false)}
+          />
+        )}
 
         {removingModel !== null && (
           <ConfirmDialog

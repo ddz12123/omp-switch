@@ -201,7 +201,10 @@ export class OmpAdapter implements AgentAdapter {
           doc.setIn(['modelRoles', role], value)
         }
         for (const role of Object.keys(currentRoles)) {
-          if (!(role in modelRoles)) doc.deleteIn(['modelRoles', role])
+          if (role in modelRoles) continue
+          // 非 string 值（用户手写的未知格式节点）不参与角色管理，保留原样避免误删
+          if (typeof currentRoles[role] !== 'string') continue
+          doc.deleteIn(['modelRoles', role])
         }
       }
       await writeTextFileSafe(this.switchPath, doc.toString())

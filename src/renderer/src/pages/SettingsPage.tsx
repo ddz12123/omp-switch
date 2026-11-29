@@ -162,7 +162,11 @@ function updaterBanner(event: UpdaterEvent): { tone: BannerTone; text: string } 
     case 'downloading':
       return { tone: 'info', text: `正在下载更新 ${event.percent ?? 0}%` }
     case 'downloaded':
-      return { tone: 'info', text: `新版本 v${event.version} 已下载，重启后完成安装` }
+      // 明确告知 autoInstallOnAppQuit 行为：不点「重启并安装」，退出应用时也会自动安装
+      return {
+        tone: 'info',
+        text: `新版本 v${event.version} 已下载完成，退出应用时将自动安装；也可立即重启安装`
+      }
     case 'dev':
       return { tone: 'muted', text: '当前为开发版本，暂不检查更新' }
     case 'error':
@@ -263,6 +267,37 @@ export default function SettingsPage({ onBack }: { onBack?: () => void }): React
     void loadOmpProfiles()
   }, [loadOmpProfiles])
 
+  /** 待确认切换的目标 profile：下拉先确认再执行，防止误触整包切换数据目录 */
+  const [pendingProfile, setPendingProfile] = useState<string | null>(null)
+  const [backupBusy, setBackupBusy] = useState(false)
+
+  const handleExportBackup = async (): Promise<void> => {
+    setBackupBusy(true)
+    try {
+      const result = await window.api.exportConfigBackup()
+      if (result) toast.success(`已导出 ${result.count} 个配置文件：${result.file}`)
+    } catch (error) {
+      toast.error(`导出失败：${errorMessage(error)}`)
+    } finally {
+      setBackupBusy(false)
+    }
+  }
+
+  const handleImportBackup = async (): Promise<void> => {
+    setBackupBusy(true)
+    try {
+      const result = await window.api.importConfigBackup()
+      if (!result) return
+      toast.success(`已恢复：${result.restored.join('、')}`)
+      // 导入覆盖了 CLI 配置与应用配置，整体重新初始化（含 profile 恢复与数据重载）
+      await useApp.getState().init()
+    } catch (error) {
+      toast.error(`导入失败：${errorMessage(error)}`)
+    } finally {
+      setBackupBusy(false)
+    }
+  }
+
   const handleOmpProfileChange = async (value: string): Promise<void> => {
     setOmpProfileBusy(true)
     try {
@@ -310,11 +345,12 @@ export default function SettingsPage({ onBack }: { onBack?: () => void }): React
   const [cliVersions, setCliVersions] = useState<CliVersionInfo[]>([])
   const [cliLoading, setCliLoading] = useState(false)
   const [cliLoaded, setCliLoaded] = useState(false)
-  const loadCliVersions = useCallback((): Promise<void> => {
+  /** force=true 时绕过主进程的 5 分钟缓存重跑（供「刷新」按钮） */
+  const loadCliVersions = useCallback((force = false): Promise<void> => {
     setCliLoading(true)
     setCliLoaded(true)
     return window.api
-      .cliVersions()
+      .cliVersions(force)
       .then(setCliVersions)
       .catch(() => setCliVersions([]))
       .finally(() => setCliLoading(false))
@@ -366,7 +402,7 @@ export default function SettingsPage({ onBack }: { onBack?: () => void }): React
         </Button>
         <h2 className="text-lg font-semibold">设置</h2>
 
-        <div className="bg-muted/60 ml-1 flex w-fit items-center gap-1 rounded-xl p-1">
+        <div className="bg-muted/60 ml-1 flex w-fit items-center gap-1 rounded-lg p-1">
           {SETTINGS_TABS.map((t) => (
             <button
               type="button"
@@ -481,16 +517,17 @@ export default function SettingsPage({ onBack }: { onBack?: () => void }): React
                   <Label className="text-muted-foreground shrink-0 text-sm font-normal">
                     当前 profile
                   </Label>
+                  {/* 默认 profile 用哨兵值：Radix Select 对 value='' 一律按 placeholder 显示空白 */}
                   <Select
-                    value={ompProfile}
+                    value={ompProfile === '' ? '__default__' : ompProfile}
                     disabled={ompProfileBusy}
-                    onValueChange={(v) => void handleOmpProfileChange(v)}
+                    onValueChange={(v) => setPendingProfile(v === '__default__' ? '' : v)}
                   >
                     <SelectTrigger className="w-56" size="sm">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="">默认（~/.omp/agent）</SelectItem>
+                      <SelectItem value="__default__">默认（~/.omp/agent）</SelectItem>
                       {ompProfiles.map((p) => (
                         <SelectItem key={p.name} value={p.name}>
                           {p.name}
@@ -502,6 +539,51 @@ export default function SettingsPage({ onBack }: { onBack?: () => void }): React
                 </CardContent>
               </Card>
             )}
+
+            {pendingProfile !== null && (
+              <ConfirmDialog
+                tone="default"
+                title={
+                  pendingProfile === ''
+                    ? '切回默认 profile？'
+                    : `切换到 profile「${pendingProfile}」？`
+                }
+                description="供应商、模型角色、规则、MCP、Skills、会话目录将全部切换到目标 profile，误触后需再切回来。"
+                confirmLabel="切换"
+                busy={ompProfileBusy}
+                onConfirm={() => void handleOmpProfileChange(pendingProfile)}
+                onClose={() => setPendingProfile(null)}
+              />
+            )}
+
+            <Card className="gap-3">
+              <CardHeader>
+                <CardTitle>配置备份</CardTitle>
+                <CardDescription>
+                  导出 / 恢复 Pi 与 OMP 的模型、角色配置及应用配置（含官网映射）。恢复前自动备份
+                  .bak，应用配置语法校验失败时拒绝写入。
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="flex items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={backupBusy}
+                  onClick={() => void handleExportBackup()}
+                >
+                  导出配置
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={backupBusy}
+                  onClick={() => void handleImportBackup()}
+                >
+                  从备份导入
+                </Button>
+                {backupBusy && <Loader2 className="size-4 animate-spin" />}
+              </CardContent>
+            </Card>
 
             <Card className="gap-3">
               <CardHeader>
@@ -731,7 +813,7 @@ export default function SettingsPage({ onBack }: { onBack?: () => void }): React
                     variant="outline"
                     size="sm"
                     disabled={cliLoading}
-                    onClick={() => void loadCliVersions()}
+                    onClick={() => void loadCliVersions(true)}
                   >
                     {cliLoading ? <Loader2 className="animate-spin" /> : <RefreshCw />}
                     刷新

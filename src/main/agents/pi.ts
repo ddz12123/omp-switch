@@ -71,15 +71,21 @@ export class PiAdapter implements AgentAdapter {
 
   async writeSwitchState(state: SwitchState): Promise<void> {
     await withConfigLock(async () => {
-      const assignment = state.roles.default
-      if (!assignment) throw new Error('pi 需要 default 角色')
       const settings = await this.readJson(this.switchPath)
-      settings.defaultProvider = assignment.provider
-      settings.defaultModel = assignment.model
-      if (assignment.effort) {
-        settings.defaultThinkingLevel = assignment.effort
-      } else {
+      const assignment = state.roles.default
+      if (!assignment) {
+        // 清空默认模型（删除供应商联动 / 用户主动清除）：移除相关键
+        delete settings.defaultProvider
+        delete settings.defaultModel
         delete settings.defaultThinkingLevel
+      } else {
+        settings.defaultProvider = assignment.provider
+        settings.defaultModel = assignment.model
+        if (assignment.effort) {
+          settings.defaultThinkingLevel = assignment.effort
+        } else {
+          delete settings.defaultThinkingLevel
+        }
       }
       await writeTextFileSafe(this.switchPath, JSON.stringify(settings, null, 2) + '\n')
     })

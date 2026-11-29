@@ -51,7 +51,7 @@ async function buildMenu(options: TraySetupOptions): Promise<Menu> {
   return Menu.buildFromTemplate(items)
 }
 
-/** 某个 Agent 的「默认模型」快速切换子菜单，radio 勾选当前项 */
+/** 某个 Agent 的「模型切换」子菜单：每个角色一级子菜单，角色内按供应商分组二级子菜单 */
 async function buildAgentSubmenu(
   agentId: AgentId,
   label: string,
@@ -63,25 +63,46 @@ async function buildAgentSubmenu(
       adapter.readProviders(),
       adapter.readSwitchState()
     ])
-    const current = state.roles.default
-    const currentKey = current ? modelKey(current) : ''
+    // 角色排序与主界面一致：default 最前，其余按名称
+    const roleEntries = Object.entries(state.roles).sort(([a], [b]) =>
+      a === 'default' ? -1 : b === 'default' ? 1 : a.localeCompare(b)
+    )
 
-    const submenu: MenuItemConstructorOptions[] = []
-    for (const [providerName, provider] of Object.entries(providers)) {
-      for (const model of provider.models ?? []) {
-        const key = `${providerName}/${model.id}`
-        submenu.push({
-          type: 'radio',
-          label: key,
-          checked: key === currentKey,
-          click: () => void switchDefault(agentId, providerName, model.id, options)
-        })
+    const roleMenus: MenuItemConstructorOptions[] = roleEntries.map(([role, assignment]) => {
+      const currentKey = assignment ? modelKey(assignment) : ''
+      const providerMenus: MenuItemConstructorOptions[] = Object.entries(providers).map(
+        ([providerName, provider]) => {
+          const modelItems: MenuItemConstructorOptions[] = (provider.models ?? []).map((model) => ({
+            label: model.id,
+            type: 'radio' as const,
+            checked: `${providerName}/${model.id}` === currentKey,
+            click: (): void => void switchRole(agentId, role, providerName, model.id, options)
+          }))
+          return {
+            label: providerName,
+            submenu:
+              modelItems.length > 0
+                ? modelItems
+                : [{ label: '（无可用模型）', enabled: false } as MenuItemConstructorOptions]
+          }
+        }
+      )
+      if (providerMenus.length === 0) {
+        providerMenus.push({ label: '（无可用模型）', enabled: false })
       }
+      return {
+        label: role === 'default' ? 'default · 默认模型' : role,
+        submenu: providerMenus
+      }
+    })
+
+    return {
+      label: `${label} 模型切换`,
+      submenu:
+        roleMenus.length > 0
+          ? roleMenus
+          : [{ label: '（未配置角色）', enabled: false } as MenuItemConstructorOptions]
     }
-    if (submenu.length === 0) {
-      submenu.push({ label: '（无可用模型）', enabled: false })
-    }
-    return { label: `${label} 默认模型`, submenu }
   } catch (error) {
     return {
       label: `${label}（配置读取失败）`,
@@ -91,8 +112,10 @@ async function buildAgentSubmenu(
   }
 }
 
-async function switchDefault(
+/** 托盘切换任意角色的模型：保留该角色原有 effort/thinkingLevel，只换 provider/model */
+async function switchRole(
   agentId: AgentId,
+  role: string,
   provider: string,
   model: string,
   options: TraySetupOptions
@@ -102,20 +125,19 @@ async function switchDefault(
     // 读改写整体串行：托盘连点或与渲染层保存并发时不会互相覆盖
     const effort = await withConfigLock(async () => {
       const state = await adapter.readSwitchState()
-      // 保留原有 effort/thinkingLevel，只换 provider/model
-      const previous = state.roles.default?.effort
-      state.roles.default = { provider, model, effort: previous }
+      const previous = state.roles[role]?.effort
+      state.roles[role] = { provider, model, effort: previous }
       await adapter.writeSwitchState(state)
       options.onStateChanged(agentId)
       return previous
     })
     new Notification({
       title: `${adapter.label} 已切换`,
-      body: `default → ${provider}/${model}${effort ? `:${effort}` : ''}`
+      body: `${role} → ${provider}/${model}${effort ? `:${effort}` : ''}`
     }).show()
   } catch (error) {
     // 托盘只有一行失败通知，写日志留排查线索（并发写、YAML 解析失败等）
-    logError('tray', `托盘切换默认模型失败: ${provider}/${model}`, error)
+    logError('tray', `托盘切换失败: ${role} → ${provider}/${model}`, error)
     new Notification({
       title: `${adapter.label} 切换失败`,
       body: error instanceof Error ? error.message : String(error)

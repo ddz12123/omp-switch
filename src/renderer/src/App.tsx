@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { AlertCircle, LoaderCircle, MessagesSquare, Plug, Wrench, X } from 'lucide-react'
+import { AGENT_IDS } from '@shared/types'
 import { useApp, GLOBAL_PAGES, type PageId } from './stores/app'
 import { Sidebar } from './components/Sidebar'
 import { AgentIcon } from './components/AgentIcon'
@@ -81,11 +82,23 @@ export default function App(): React.JSX.Element {
     // 窗口重新聚焦时刷新，避免外部（CLI/手工编辑）改动后界面陈旧
     const onFocus = (): void => void useApp.getState().reload()
     window.addEventListener('focus', onFocus)
+    // Ctrl/Cmd + 1/2 快速切换 Pi / OMP（AGENT_IDS 顺序）
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return
+      const index = ['1', '2'].indexOf(event.key)
+      if (index < 0) return
+      const target = AGENT_IDS[index]
+      if (!target || !useApp.getState().initialized) return
+      event.preventDefault()
+      useApp.getState().setAgent(target)
+    }
+    window.addEventListener('keydown', onKeyDown)
     return () => {
       unsubscribeUpdater()
       unsubscribe()
       unsubscribeClose()
       window.removeEventListener('focus', onFocus)
+      window.removeEventListener('keydown', onKeyDown)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -137,10 +150,7 @@ export default function App(): React.JSX.Element {
                 初始化完成前整块不可见：首帧的 agent 还是写死的 omp，
                 渲染出来会先显示 omp 选中再跳到顺序第一个，看起来像切换了一下 */}
             <div
-              className={cn(
-                'bg-muted relative flex rounded-[10px] p-1',
-                !initialized && 'invisible'
-              )}
+              className={cn('bg-muted relative flex rounded-lg p-1', !initialized && 'invisible')}
               aria-label="选择 Agent"
               {...(!initialized ? { 'aria-hidden': true } : {})}
             >
@@ -249,19 +259,9 @@ export default function App(): React.JSX.Element {
                   </div>
                 )}
 
-                {/* 自管滚动的页面（头部固定、列表内部滚动）；其余页面整体在滚动区内 */}
-                <div
-                  className={cn(
-                    'min-h-0 flex-1',
-                    page === 'providers' ||
-                      page === 'plugins' ||
-                      page === 'switch' ||
-                      page === 'config' ||
-                      page === 'rules'
-                      ? 'overflow-hidden'
-                      : 'overflow-y-auto pb-6'
-                  )}
-                >
+                {/* agent 分支的 5 个页面（providers/plugins/switch/config/rules）均为自管滚动
+                    （头部固定、列表内部滚动），容器只负责裁切到可视高度 */}
+                <div className="min-h-0 flex-1 overflow-hidden">
                   <Suspense fallback={<PageFallback />}>
                     {page === 'providers' && <ProvidersPage />}
                     {page === 'switch' && <SwitchPage />}

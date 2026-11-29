@@ -7,6 +7,7 @@ import type {
   ConfigFileKind,
   McpListResult,
   McpSaveRequest,
+  McpWriteResult,
   OmpProfileInfo,
   PiPluginOperationEvent,
   PiPluginSearchResult,
@@ -23,6 +24,7 @@ import type {
   SkillsListResult,
   SkillsShSkill,
   SkillSyncMode,
+  SkillUpdateCheckResult,
   SwitchState,
   UpdaterEvent
 } from './types'
@@ -43,8 +45,8 @@ export interface PreloadApi {
   writeSwitch(agentId: AgentId, state: SwitchState): Promise<void>
   /** 请求供应商 /models 接口，返回模型 id 列表 */
   fetchRemoteModels(payload: FetchRemoteModelsPayload): Promise<string[]>
-  /** 检测 pi / omp 命令行的当前版本与 npm 最新版本（本地环境检查） */
-  cliVersions(): Promise<CliVersionInfo[]>
+  /** 检测 pi / omp 命令行的当前版本与 npm 最新版本（结果缓存 5 分钟，force=true 绕过） */
+  cliVersions(force?: boolean): Promise<CliVersionInfo[]>
   /** 本机存在的 omp 命名 profile 列表（~/.omp/profiles/<name>/agent） */
   listOmpProfiles(): Promise<OmpProfileInfo[]>
   /** 切换 omp 激活的 profile（空串 = 默认 profile），会持久化到应用配置 */
@@ -90,6 +92,10 @@ export interface PreloadApi {
   showAppConfigInFolder(): Promise<void>
   /** 弹目录选择框迁移配置存储位置，取消返回 null，成功返回新路径 */
   changeAppConfigDir(): Promise<string | null>
+  /** 导出配置备份（pi/OMP 模型与角色 + 应用配置打包 zip），取消返回 null */
+  exportConfigBackup(): Promise<{ file: string; count: number } | null>
+  /** 从备份 zip 恢复配置（写盘前 .bak 备份），取消返回 null */
+  importConfigBackup(): Promise<{ restored: string[] } | null>
   /** 在系统默认浏览器中打开 http(s) 链接 */
   openExternal(url: string): Promise<void>
   /** 读取 Pi 全局 Packages 和本地扩展；checkUpdates=true 时同时查询 npm 最新版本。 */
@@ -118,16 +124,16 @@ export interface PreloadApi {
   onPiPluginOperation(callback: (event: PiPluginOperationEvent) => void): () => void
   /** 列出中央仓库里的技能及各自已同步到的 Agent */
   listSkills(): Promise<SkillsListResult>
-  /** 同步 / 取消同步某技能到某 Agent（enabled=true 时按当前同步方式建链或复制） */
-  setSkillSync(dir: string, agentId: AgentId, enabled: boolean): Promise<void>
-  /** 删除技能：先取消所有 Agent 的同步，再删中央仓库目录 */
-  deleteSkill(dir: string): Promise<void>
+  /** 同步 / 取消同步某技能；取消时目标目录与中央库不一致会保留并返回 kept=true */
+  setSkillSync(dir: string, agentId: AgentId, enabled: boolean): Promise<{ kept: boolean }>
+  /** 删除技能；与中央库不一致的 Agent 目录会保留并在 kept 里返回其标签 */
+  deleteSkill(dir: string): Promise<{ kept: string[] }>
   /** 解析 GitHub 仓库输入（owner/repo 或 URL），扫描其中的技能列表；branch 缺省用默认分支 */
   fetchRepoSkills(input: string, branch?: string): Promise<RemoteSkillsResult>
   /** 从仓库安装选中的技能（下载 zipball 解压到中央仓库），返回安装的目录名 */
   installSkills(repo: string, branch: string, paths: string[]): Promise<string[]>
-  /** 检查已安装技能是否有更新（对比本地与远程内容哈希），返回有更新的技能目录名 */
-  checkSkillUpdates(): Promise<string[]>
+  /** 检查已安装技能是否有更新（对比本地与远程内容哈希），返回有更新/本地有修改的技能与检查失败的仓库 */
+  checkSkillUpdates(): Promise<SkillUpdateCheckResult>
   /** 更新单个技能：重新下载来源仓库覆盖本地并重建同步 */
   updateSkill(dir: string): Promise<void>
   /** 在 skills.sh 公共注册表中搜索技能（空关键词返回热门榜） */
@@ -144,10 +150,10 @@ export interface PreloadApi {
   mcpStorePath(): Promise<string>
   /** 在资源管理器中显示 MCP 中央库文件（不存在时打开所在目录） */
   showMcpInFolder(): Promise<void>
-  /** 新增/编辑/改名并设置全部目标 Agent；中央库和 Agent 配置一次事务提交。 */
-  saveMcpServer(request: McpSaveRequest): Promise<void>
-  /** 删除 MCP 服务器：中央库和所有 Agent 配置一次事务提交。 */
-  deleteMcpServer(name: string): Promise<void>
+  /** 新增/编辑/改名并设置全部目标 Agent；损坏的目标自动跳过并在 warnings 里说明。 */
+  saveMcpServer(request: McpSaveRequest): Promise<McpWriteResult>
+  /** 删除 MCP 服务器：损坏目标中的定义保留并在 warnings 里说明。 */
+  deleteMcpServer(name: string): Promise<McpWriteResult>
   /** 启用/停用单个目标，写入失败时恢复原始配置。 */
   toggleMcpServer(name: string, agentId: AgentId, enabled: boolean): Promise<void>
   /** 列出所有已探测到的会话根目录（默认 home + env 覆盖 + 用户自定义），供设置页展示 */

@@ -19,7 +19,7 @@ import {
   Wrench
 } from 'lucide-react'
 import type { editor as MonacoEditor } from 'monaco-editor/editor/editor.api.js'
-import type { SessionMessage, SessionMeta, SessionRaw, SessionTranscript } from '@shared/types'
+import type { SessionMessage, SessionMeta, SessionTranscript } from '@shared/types'
 import { errorMessage } from '../../stores/app'
 import { cn } from '../../lib/utils'
 import { loadMonaco } from '../../lib/monaco'
@@ -39,7 +39,9 @@ import { Input } from '../ui/input'
 /** 只读的原始 JSONL 视图，沿用项目里已有的 Monaco 懒加载方式 */
 function RawViewer({ filePath }: { filePath: string }): React.JSX.Element {
   const containerRef = useRef<HTMLDivElement | null>(null)
-  const [raw, setRaw] = useState<SessionRaw | null>(null)
+  // state 只留 truncated 标记：≤8MB 原文交给 Monaco model 持有，避免 React state 再存一份
+  const [rawMeta, setRawMeta] = useState<{ truncated: boolean } | null>(null)
+  const contentRef = useRef('')
   const [error, setError] = useState<string | null>(null)
   const [editorReady, setEditorReady] = useState(false)
 
@@ -47,13 +49,15 @@ function RawViewer({ filePath }: { filePath: string }): React.JSX.Element {
     let cancelled = false
     const timer = window.setTimeout(() => {
       if (cancelled) return
-      setRaw(null)
+      setRawMeta(null)
       setError(null)
       setEditorReady(false)
       void window.api
         .readSessionRaw(filePath)
         .then((r) => {
-          if (!cancelled) setRaw(r)
+          if (cancelled) return
+          contentRef.current = r.content
+          setRawMeta({ truncated: r.truncated })
         })
         .catch((e: unknown) => {
           if (!cancelled) setError(errorMessage(e))
@@ -66,17 +70,19 @@ function RawViewer({ filePath }: { filePath: string }): React.JSX.Element {
   }, [filePath])
 
   useEffect(() => {
-    if (!raw || !containerRef.current) return undefined
+    if (!rawMeta || !containerRef.current) return undefined
     let disposed = false
     let editor: MonacoEditor.IStandaloneCodeEditor | null = null
+    let model: MonacoEditor.ITextModel | null = null
 
     setEditorReady(false)
     void loadMonaco('plaintext')
       .then((monaco) => {
         if (disposed || !containerRef.current) return
+        // 显式建 model 挂给编辑器，卸载时明确 dispose，避免大文本 model 滞留
+        model = monaco.editor.createModel(contentRef.current, 'plaintext')
         editor = monaco.editor.create(containerRef.current, {
-          value: raw.content,
-          language: 'plaintext',
+          model,
           theme: document.documentElement.classList.contains('dark') ? 'vs-dark' : 'vs',
           readOnly: true,
           automaticLayout: true,
@@ -99,8 +105,10 @@ function RawViewer({ filePath }: { filePath: string }): React.JSX.Element {
     return () => {
       disposed = true
       editor?.dispose()
+      model?.dispose()
+      contentRef.current = ''
     }
-  }, [raw])
+  }, [rawMeta])
 
   if (error) {
     return (
@@ -115,12 +123,12 @@ function RawViewer({ filePath }: { filePath: string }): React.JSX.Element {
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col">
-      {raw?.truncated && (
+      {rawMeta?.truncated && (
         <div className="shrink-0 border-b border-amber-500/30 bg-amber-500/10 px-4 py-1.5 text-xs text-amber-500">
           文件过大，仅展示前 8MB 内容
         </div>
       )}
-      {raw ? (
+      {rawMeta ? (
         <div className="relative min-h-0 min-w-0 flex-1">
           <div ref={containerRef} className="h-full" aria-label="会话原始 JSONL" />
           {!editorReady && (
@@ -215,6 +223,9 @@ const MARKDOWN_HINT =
 function looksLikeMarkdown(text: string): boolean {
   return MARKDOWN_HINT.test(text)
 }
+
+/** 结构化视图单批渲染的消息条数上限，点「加载更多」递增；大会话一次性全渲染会压垮 DOM/内存 */
+const TRANSCRIPT_PAGE_SIZE = 150
 
 /** GFM 表格 / 列表 / 代码块 / 加粗等 Markdown 正文渲染 */
 function MarkdownText({ text }: { text: string }): React.JSX.Element {
@@ -365,23 +376,76 @@ interface SessionReaderProps {
   onRequestDelete: (filePath: string) => void
 }
 
+/**
+ * 同一会话的全文解析结果缓存（LRU 上限 5）：来回切换选中项时
+ * 不再重复走 IPC 解析整个文件。条目携带会话 size/updatedAt，
+ * 活跃会话文件在增长（CLI 还在写）时自动判定过期重新解析。
+ */
+const transcriptCache = new Map<
+  string,
+  { size: number; updatedAt: string; transcript: SessionTranscript }
+>()
+const TRANSCRIPT_CACHE_MAX = 5
+
+function cacheTranscript(session: SessionMeta, transcript: SessionTranscript): void {
+  transcriptCache.set(session.filePath, {
+    size: session.size,
+    updatedAt: session.updatedAt,
+    transcript
+  })
+  if (transcriptCache.size > TRANSCRIPT_CACHE_MAX) {
+    const oldest = transcriptCache.keys().next().value
+    if (oldest !== undefined) transcriptCache.delete(oldest)
+  }
+}
+
+function matchTranscript(session: SessionMeta): SessionTranscript | null {
+  const cached = transcriptCache.get(session.filePath)
+  if (!cached) return null
+  return cached.size === session.size && cached.updatedAt === session.updatedAt
+    ? cached.transcript
+    : null
+}
+
 /** 右栏：标题 + 数字块统计 + 折叠元信息 + 结构化阅读器 / 原始 JSON */
 export function SessionReader({
   session,
   rootLabel,
   onRequestDelete
 }: SessionReaderProps): React.JSX.Element {
-  const [transcript, setTranscript] = useState<SessionTranscript | null>(null)
+  const [transcript, setTranscript] = useState<SessionTranscript | null>(() =>
+    matchTranscript(session)
+  )
   const [loadError, setLoadError] = useState<string | null>(null)
   const [view, setView] = useState<'structured' | 'raw'>('structured')
   const [filter, setFilter] = useState('')
+  // 分页状态记录「它属于哪个 会话+过滤 组合」：组合变了自动回到第一页，
+  // 用渲染期派生代替 effect 里 setState（react-hooks/set-state-in-effect）
+  const [pageState, setPageState] = useState<{ key: string; count: number }>({
+    key: '',
+    count: TRANSCRIPT_PAGE_SIZE
+  })
+  const pageKey = `${session.filePath}::${filter}`
+  const visibleCount = pageState.key === pageKey ? pageState.count : TRANSCRIPT_PAGE_SIZE
 
   useEffect(() => {
+    // 命中缓存（size/updatedAt 一致）：在微任务里恢复（挂载时 useState 初始化器
+    // 已恢复过一次），不在 effect 体内同步 setState；未命中或已过期则重新解析
+    const cached = matchTranscript(session)
+    if (cached) {
+      void Promise.resolve().then(() => {
+        setTranscript(cached)
+        setLoadError(null)
+      })
+      return
+    }
     let cancelled = false
     void window.api
       .sessionTranscript(session.filePath)
       .then((result) => {
-        if (!cancelled) setTranscript(result)
+        if (cancelled) return
+        cacheTranscript(session, result)
+        setTranscript(result)
       })
       .catch((e: unknown) => {
         if (!cancelled) setLoadError(errorMessage(e))
@@ -389,7 +453,7 @@ export function SessionReader({
     return () => {
       cancelled = true
     }
-  }, [session.filePath])
+  }, [session.filePath, session.size, session.updatedAt])
 
   const filtered = useMemo(() => {
     if (!transcript) return []
@@ -403,6 +467,12 @@ export function SessionReader({
         (m.toolCalls ?? []).some((c) => c.name.toLowerCase().includes(q))
     )
   }, [transcript, filter])
+
+  // 只渲染前 visibleCount 条
+  const visibleMessages = useMemo(() => filtered.slice(0, visibleCount), [filtered, visibleCount])
+  const loadMoreMessages = (): void => {
+    setPageState({ key: pageKey, count: visibleCount + TRANSCRIPT_PAGE_SIZE })
+  }
 
   const stats = transcript?.stats
   const resumeCommand = session.agent
@@ -603,7 +673,18 @@ export function SessionReader({
                   没有匹配的消息
                 </div>
               ) : (
-                filtered.map((message, index) => <MessageRow key={index} message={message} />)
+                <>
+                  {visibleMessages.map((message, index) => (
+                    <MessageRow key={index} message={message} />
+                  ))}
+                  {filtered.length > visibleMessages.length && (
+                    <div className="flex justify-center pb-2">
+                      <Button variant="outline" size="sm" onClick={loadMoreMessages}>
+                        加载更多（还有 {formatNumber(filtered.length - visibleMessages.length)} 条）
+                      </Button>
+                    </div>
+                  )}
+                </>
               )}
             </div>
           </div>

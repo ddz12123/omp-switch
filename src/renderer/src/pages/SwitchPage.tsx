@@ -145,7 +145,7 @@ export default function SwitchPage(): React.JSX.Element {
     return (
       <div
         key={role}
-        className="bg-card flex items-center gap-3 rounded-xl border border-black/[0.06] px-5 py-4 shadow-xs transition-shadow duration-200 hover:shadow-sm dark:border-white/[0.08]"
+        className="bg-card flex items-center gap-3 rounded-xl border border-black/[0.06] p-4 shadow-xs transition-shadow duration-200 hover:shadow-sm dark:border-white/[0.08]"
       >
         <div className="flex w-32 shrink-0 flex-col gap-0.5">
           <span className="flex items-center gap-2">

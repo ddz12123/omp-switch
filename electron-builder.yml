@@ -2,6 +2,8 @@ appId: io.github.ddz12123.omp-switch
 productName: omp-switch
 directories:
   buildResources: build
+# 打包后裁剪 Windows 产物中用不到的运行时组件（WebGPU 专用 dll 等）
+afterPack: ./scripts/trim-electron-runtime.js
 # 安装包最大化压缩（构建耗时略增），NSIS/lzma 与 asar 均受益
 compression: maximum
 # 只保留中英文 Electron locale，省约 40MB 安装体积（zh-CN 命中 zh-CN.pak，en-US 兜底）
