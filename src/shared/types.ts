@@ -57,6 +57,14 @@ export interface SwitchState {
   roles: Record<string, RoleAssignment>
 }
 
+/** 模型下拉的单个候选项（provider/model 组合），供角色行与一键设置弹框共用 */
+export interface ModelOption {
+  /** provider/model（无 provider 时为原文），同时作为 Select value */
+  key: string
+  label: string
+  assignment: Pick<RoleAssignment, 'provider' | 'model'>
+}
+
 export interface AgentStatus {
   id: AgentId
   label: string
@@ -586,6 +594,25 @@ export const OMP_KNOWN_ROLES = [
   'dictation',
   'judge'
 ] as const
+
+/** 内置角色的中文说明（模型切换页角色名下的小字、悬停提示），自定义角色不在表内 */
+export const OMP_ROLE_DESCRIPTIONS: Record<(typeof OMP_KNOWN_ROLES)[number], string> = {
+  default: '日常对话默认模型',
+  smol: '简单任务快速模型',
+  slow: '深度推理慢思考',
+  plan: '制定任务执行计划',
+  vision: '识别理解图片',
+  commit: '生成 git 提交信息',
+  task: '子代理执行子任务',
+  advisor: '解答疑问给建议',
+  tiny: '标题等极小任务',
+  memory: '长期记忆管理',
+  image: '图片生成',
+  web: '联网搜索网页',
+  speech: '语音识别转文字',
+  dictation: '语音输入听写',
+  judge: '评审结果打分'
+}
 
 /**
  * 应用自更新状态机（electron-updater 事件归一化）：

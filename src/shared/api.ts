@@ -76,8 +76,12 @@ export interface PreloadApi {
   pickConfigFilePath(): Promise<string | null>
   /** 读取本应用配置（默认 ~/.omp-switch/config.json，可自定义目录）及其路径 */
   readAppConfig(): Promise<AppConfigResult>
-  /** 整体覆写本应用配置；当前文件损坏时会拒绝覆盖。 */
-  writeAppConfig(config: AppConfig): Promise<void>
+  /**
+   * 合并写入本应用配置：只提交渲染层拥有的键（theme/closeBehavior/websites/agents/skills/sessions），
+   * 主进程在读锁内与磁盘最新内容浅合并后落盘，ompProfile 等主进程管理的键不受影响。
+   * 当前文件损坏时会拒绝覆盖。
+   */
+  mergeAppConfig(patch: Partial<AppConfig>): Promise<void>
   /** 从校验通过的 .bak 恢复损坏配置。 */
   restoreAppConfigBackup(): Promise<AppConfigResult>
   /** 保留损坏快照后重置应用配置。 */

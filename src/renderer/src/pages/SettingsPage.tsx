@@ -1,4 +1,4 @@
-import { useEffect, useCallback, useState } from 'react'
+import { useEffect, useCallback, useRef, useState } from 'react'
 import {
   AlertCircle,
   ArrowLeft,
@@ -335,12 +335,21 @@ export default function SettingsPage({ onBack }: { onBack?: () => void }): React
     cli: CliVersionInfo | null
   } | null>(null)
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null)
+  /** 「已复制」状态的复位定时器，组件卸载时清理 */
+  const copiedTimerRef = useRef<number | undefined>(undefined)
+  useEffect(() => () => window.clearTimeout(copiedTimerRef.current), [])
   const handleCopyCommand = async (cmd: string): Promise<void> => {
     if (!cmd) return
-    await navigator.clipboard.writeText(cmd)
+    try {
+      await navigator.clipboard.writeText(cmd)
+    } catch (error) {
+      toast.error(`复制失败：${errorMessage(error)}`)
+      return
+    }
     setCopiedCmd(cmd)
     toast.success('已复制命令')
-    setTimeout(() => setCopiedCmd(null), 1500)
+    window.clearTimeout(copiedTimerRef.current)
+    copiedTimerRef.current = window.setTimeout(() => setCopiedCmd(null), 1500)
   }
 
   return (

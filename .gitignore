@@ -31,6 +31,7 @@ temp
 # 工具目录
 .workbuddy
 .mimosa
+.zcode
 
 # 操作系统杂项
 .DS_Store

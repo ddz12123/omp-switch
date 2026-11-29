@@ -1,21 +1,28 @@
-import { existsSync, type Stats } from 'fs'
-import { lstat, open, readdir, readFile, realpath, rm, rmdir, stat } from 'fs/promises'
+import { existsSync } from 'fs'
+import { lstat, readdir, readFile, realpath, rm, rmdir, stat } from 'fs/promises'
 import { homedir } from 'os'
-import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'path'
+import { Worker } from 'worker_threads'
+import { basename, dirname, isAbsolute, join, relative, sep } from 'path'
 import type {
-  AgentId,
-  SessionMessage,
-  SessionMessageRole,
   SessionMeta,
   SessionRaw,
   SessionRootInfo,
   SessionRootKind,
-  SessionStats,
-  SessionToolCall,
   SessionTranscript
 } from '../shared/types'
 import { readAppConfig } from './appConfig'
 import { getOmpAgentDir, getOmpProfile } from './agents'
+import { logWarn } from './lib/logger'
+import {
+  SCAN_CONCURRENCY,
+  TRANSCRIPT_MAX_BYTES,
+  buildParsedMeta,
+  buildTranscriptFromContent,
+  mapPool,
+  normalizeId,
+  readHead,
+  type ParsedSessionMeta
+} from './sessionParse'
 
 /**
  * 会话（sessions）读取与管理。
@@ -26,6 +33,9 @@ import { getOmpAgentDir, getOmpProfile } from './agents'
  * 二者只有默认 home 不同（~/.pi/agent vs ~/.omp/agent）。
  * 会话文件同为 version:3 JSONL，仅字段方言不同（model_change / 标题），
  * 因此用一套解析器 + 按记录自动适配方言，root 来源只是优先提示。
+ *
+ * 主进程只负责路径安全校验与结果组装；所有 JSON 解析跑在 sessionWorker
+ * （worker_threads）里，大文件解析不再阻塞托盘与 IPC（见 sessionParse.ts）。
  */
 
 const OMP_DEFAULT_SESSIONS = join(homedir(), '.omp', 'agent', 'sessions')
@@ -33,26 +43,8 @@ const PI_DEFAULT_SESSIONS = join(homedir(), '.pi', 'agent', 'sessions')
 const ENV_AGENT_DIR = 'PI_CODING_AGENT_DIR'
 const ENV_SESSION_DIR = 'PI_CODING_AGENT_SESSION_DIR'
 
-/** 列表阶段每个会话文件只读头/尾各 16KB，避免全量读大文件 */
-const HEAD_BYTES = 16 * 1024
-const TAIL_BYTES = 16 * 1024
 /** 原始查看上限，超出截断（大会话文件可达数 MB） */
 const RAW_MAX_BYTES = 8 * 1024 * 1024
-/** 结构化全文加载上限，超出只读前 24MB 的完整行 */
-const TRANSCRIPT_MAX_BYTES = 24 * 1024 * 1024
-/** 单块文本/工具参数上限，原始视图仍可看全 */
-const TEXT_BLOCK_MAX = 2 * 1024
-/** 扫描文件的并发池大小 */
-const SCAN_CONCURRENCY = 8
-/** 头部被超长 system prompt / 内嵌图片占满时，为找首条 user 消息额外读的上限 */
-const META_USER_SCAN_BYTES = 512 * 1024
-const TITLE_MAX = 60
-const SUMMARY_MAX = 120
-
-/** 规范化为可比较的绝对路径 */
-function normalizeId(path: string): string {
-  return normalize(resolve(path))
-}
 
 /** 展开 env 里可能的 ~ 前缀 */
 function expandTilde(p: string): string {
@@ -133,7 +125,24 @@ export async function resolveSessionRoots(): Promise<SessionRootInfo[]> {
     if (typeof dir === 'string' && dir.trim()) add(dir, '自定义 · 手动', 'custom')
   }
 
-  return roots
+  // 真实路径去重：字符串级归一化挡不住 Windows 大小写/链接风格差异
+  // （如 C:\USERS\X\.pi\agent 与 C:\Users\X\.pi\agent 指向同一目录），
+  // 不去重会让同一批会话列出两份、totalSize 翻倍
+  const resolved = await Promise.all(
+    roots.map(async (root) => ({ root, real: await resolveRealSessionRoot(root) }))
+  )
+  const seenReal = new Set<string>()
+  const deduped: SessionRootInfo[] = []
+  for (const { root, real } of resolved) {
+    if (real !== null) {
+      // Windows 文件系统大小写不敏感，统一小写后再比较
+      const key = normalizeId(real).toLowerCase()
+      if (seenReal.has(key)) continue
+      seenReal.add(key)
+    }
+    deduped.push(root)
+  }
+  return deduped
 }
 
 /** Compare canonical paths so a symlinked parent cannot bypass containment checks. */
@@ -204,275 +213,106 @@ async function resolveSafeSessionLogDir(
   return null
 }
 
-/** 读取文件前若干字节（用于提取头部元信息或截断查看） */
-async function readHead(filePath: string, bytes: number): Promise<string> {
-  const fh = await open(filePath, 'r')
+// ── 会话解析 worker（大文件 JSON.parse 不再阻塞主进程） ────────────────
+
+interface WorkerResponse {
+  id: number
+  ok: boolean
+  result?: unknown
+  error?: string
+}
+
+let worker: Worker | null = null
+/** worker 无法创建（极端环境/文件缺失）后不再反复尝试，直接走主进程回退 */
+let workerBroken = false
+let workerSeq = 0
+const pendingWorkerRequests = new Map<
+  number,
+  { resolve: (value: unknown) => void; reject: (error: Error) => void }
+>()
+
+/** worker 文件路径：打包后解包到 app.asar.unpacked，规避 asar 内 Worker 加载的兼容风险 */
+function sessionWorkerPath(): string {
+  return join(__dirname, 'sessionWorker.js').replace('app.asar', 'app.asar.unpacked')
+}
+
+function failPending(error: Error): void {
+  for (const task of pendingWorkerRequests.values()) task.reject(error)
+  pendingWorkerRequests.clear()
+}
+
+function ensureWorker(): Worker | null {
+  if (worker) return worker
+  if (workerBroken) return null
   try {
-    const buf = Buffer.alloc(bytes)
-    const { bytesRead } = await fh.read(buf, 0, bytes, 0)
-    return buf.subarray(0, bytesRead).toString('utf-8')
-  } finally {
-    await fh.close()
+    const w = new Worker(sessionWorkerPath())
+    w.on('message', (msg: WorkerResponse) => {
+      const task = pendingWorkerRequests.get(msg.id)
+      if (!task) return
+      pendingWorkerRequests.delete(msg.id)
+      if (msg.ok) task.resolve(msg.result)
+      else task.reject(new Error(msg.error ?? 'session worker 返回失败'))
+    })
+    w.on('error', (error) => {
+      failPending(error instanceof Error ? error : new Error(String(error)))
+      worker = null
+    })
+    w.on('exit', () => {
+      failPending(new Error('session worker 已退出'))
+      if (worker === w) worker = null
+    })
+    worker = w
+    return w
+  } catch (error) {
+    workerBroken = true
+    logWarn('sessions', '会话解析 worker 启动失败，回退主进程解析', error)
+    return null
   }
 }
 
-/** 读取文件末尾若干字节（尾部 model_change / 标题需要）；首行可能残破，调用方跳过 */
-async function readTail(filePath: string, bytes: number, size: number): Promise<string> {
-  if (size <= 0) return ''
-  const start = Math.max(0, size - bytes)
-  const length = Math.min(bytes, size)
-  const fh = await open(filePath, 'r')
+/** 发起 worker 请求；启动失败或运行中崩溃时回退主进程解析，功能不丢 */
+async function withWorker<T>(
+  payload: { op: 'meta' | 'transcript'; [key: string]: unknown },
+  fallback: () => Promise<T>
+): Promise<T> {
+  const w = ensureWorker()
+  if (!w) return fallback()
+  const id = ++workerSeq
   try {
-    const buf = Buffer.alloc(length)
-    const { bytesRead } = await fh.read(buf, 0, length, start)
-    return buf.subarray(0, bytesRead).toString('utf-8')
-  } finally {
-    await fh.close()
+    return (await new Promise<unknown>((resolve, reject) => {
+      pendingWorkerRequests.set(id, { resolve, reject })
+      w.postMessage({ id, ...payload })
+    })) as T
+  } catch (error) {
+    logWarn(
+      'sessions',
+      `session worker 请求失败（op=${String(payload.op)}），回退主进程解析`,
+      error
+    )
+    return fallback()
   }
 }
 
-/** 逐行解析 JSON 记录，坏行/半行跳过；tail 的首行一律丢弃 */
-function* parseRecords(chunk: string, skipFirstLine = false): Generator<Record<string, unknown>> {
-  const lines = chunk.split('\n')
-  for (let i = skipFirstLine ? 1 : 0; i < lines.length; i++) {
-    const trimmed = lines[i].trim()
-    if (!trimmed) continue
-    let rec: unknown
-    try {
-      rec = JSON.parse(trimmed)
-    } catch {
-      continue
-    }
-    if (typeof rec === 'object' && rec !== null && !Array.isArray(rec)) {
-      yield rec as Record<string, unknown>
-    }
-  }
-}
+// ── 元数据组装 ──────────────────────────────────────────────────────
 
-function asString(value: unknown): string {
-  return typeof value === 'string' ? value : ''
-}
-
-function asNumber(value: unknown): number {
-  return typeof value === 'number' && Number.isFinite(value) ? value : 0
-}
-
-function truncateText(value: string, max: number): string {
-  return value.length > max ? `${value.slice(0, max)}…` : value
-}
-
-/** 动态拼接避免正则字面量里出现控制字符（ESLint no-control-regex） */
-const ANSI_PATTERN = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*[a-zA-Z]`, 'g')
-
-function stripAnsi(value: string): string {
-  return value.replace(ANSI_PATTERN, '')
-}
-
-function oneLine(value: string): string {
-  return value.replace(/\s+/g, ' ').trim()
-}
-
-/**
- * Agent 会把图片附件与上下文以标记/XML 注入 user 文本，结构化阅读时不应原样展示。
- * 这里只做展示层清洗，原始 JSON 视图仍通过 readSessionRaw 看全文。
- */
-const INJECTED_CONTEXT =
-  /<t3_context[\s\S]*?<\/t3_context>|<system-reminder[\s\S]*?<\/system-reminder>|<context\b[^>]*>/gi
-const IMAGE_MARKER = /\[Image:\s*([^\];]+?)\s*(?:;[\s\S]*?)?\]/gi
-const ATTACHED_IMAGE = /\[Attached image\s+"[^"]*"[^\]]*\]/gi
-const ATTACHMENT_META = /^(?:name|mimeType|sizeBytes|attachmentId|ref)\s*:\s*[^\n]*$/gim
-
-function cleanDisplayText(value: string): string {
-  return value
-    .replace(INJECTED_CONTEXT, '')
-    .replace(IMAGE_MARKER, (_match, name: string) => `［图片附件：${name.trim()}］`)
-    .replace(ATTACHED_IMAGE, '')
-    .replace(ATTACHMENT_META, '')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim()
-}
-
-/** content 兼容字符串与块数组两种形态，只取 text 块 */
-function extractText(content: unknown): string {
-  if (typeof content === 'string') return cleanDisplayText(stripAnsi(content))
-  if (!Array.isArray(content)) return ''
-  const parts: string[] = []
-  for (const block of content) {
-    if (typeof block !== 'object' || block === null) continue
-    const b = block as Record<string, unknown>
-    if (b.type === 'text' && typeof b.text === 'string') {
-      parts.push(cleanDisplayText(stripAnsi(b.text)))
-    }
-  }
-  return parts.join('\n')
-}
-
-/**
- * 方言适配：
- * - omp：model_change.model 已是 provider/model
- * - pi：model_change.provider + modelId 归一为 provider/modelId
- * 两种字段同时识别，因此 env/custom 等来源无需预先知道方言。
- */
-function normalizeModelChange(rec: Record<string, unknown>): string {
-  const model = asString(rec.model).trim()
-  if (model) return model
-  const provider = asString(rec.provider).trim()
-  const modelId = asString(rec.modelId).trim()
-  return [provider, modelId].filter(Boolean).join('/')
-}
-
-function normalizeMessageModel(message: Record<string, unknown>): string {
-  const provider = asString(message.provider).trim()
-  const model = asString(message.model).trim()
-  if (!model) return ''
-  if (provider && !model.includes('/') && !model.startsWith(`${provider}/`)) {
-    return `${provider}/${model}`
-  }
-  return model
-}
-
-/** root kind 推断 + 路径兜底（/.omp/ → omp、/.pi/ → pi） */
-function inferAgentFromRoot(root: SessionRootInfo | null): AgentId | null {
-  if (!root) return null
-  if (root.kind === 'omp-default') return 'omp'
-  if (root.kind === 'pi-default') return 'pi'
-  const parts = normalizeId(root.path).toLowerCase().split(/[\\/]/)
-  if (parts.includes('.omp')) return 'omp'
-  if (parts.includes('.pi')) return 'pi'
-  return null
-}
-
-interface ParsedSessionMeta {
-  id: string
-  title: string
-  summary: string
-  /** 首条 user 文本（未截断），供 buildSessionMeta 做大头部补偿 */
-  firstUserText: string
-  cwd: string
-  createdAt: string
-  model?: string
-  agent: AgentId | null
-}
-
-/**
- * 轻量元数据索引：只读头 16KB + 尾 16KB。
- * 标题优先级：title 记录（空串跳过）→ title_change → pi session_info.name →
- * 首条 user 文本（60 字）→ 文件名。model 取头尾合并后的最后一条 model_change。
- */
-export function parseSessionMeta(
-  head: string,
-  tail: string,
-  fileBase: string,
-  root: SessionRootInfo | null = null
-): ParsedSessionMeta {
-  let id = ''
-  let cwd = ''
-  let createdAt = ''
-  let titleRecord = ''
-  let titleChange = ''
-  let sessionInfoName = ''
-  let firstUserText = ''
-  let model = ''
-  let sawPi = false
-  let sawOmp = false
-
-  // 头尾可能有重叠；重复的旧记录不影响"取最后一条"的结果
-  for (const rec of [...parseRecords(head), ...parseRecords(tail, true)]) {
-    const type = asString(rec.type)
-    if (type === 'session') {
-      if (!id) id = asString(rec.id)
-      if (!cwd) cwd = asString(rec.cwd)
-      if (!createdAt) createdAt = asString(rec.timestamp)
-      if (asString(rec.titleSource) || asString(rec.title)) sawOmp = true
-    } else if (type === 'title') {
-      const value = asString(rec.title).trim()
-      if (value) titleRecord = value
-    } else if (type === 'title_change') {
-      const value = asString(rec.title).trim()
-      if (value) titleChange = value
-    } else if (type === 'session_info') {
-      const value = asString(rec.name).trim()
-      if (value) sessionInfoName = value
-      sawPi = true
-    } else if (type === 'model_change') {
-      const value = normalizeModelChange(rec)
-      if (value) model = value
-      if (asString(rec.model)) sawOmp = true
-      else if (asString(rec.provider) || asString(rec.modelId)) sawPi = true
-    } else if (type === 'message' && !firstUserText) {
-      const raw = rec.message
-      if (typeof raw === 'object' && raw !== null) {
-        const message = raw as Record<string, unknown>
-        if (message.role === 'user') firstUserText = oneLine(extractText(message.content))
-      }
-    }
-  }
-
-  const title =
-    titleRecord ||
-    titleChange ||
-    sessionInfoName ||
-    truncateText(firstUserText, TITLE_MAX) ||
-    truncateText(fileBase, TITLE_MAX)
-  const agent =
-    inferAgentFromRoot(root) ?? (sawPi && !sawOmp ? 'pi' : sawOmp && !sawPi ? 'omp' : null)
-
+/** 把 worker / 回退路径解析出的裸元信息组装为列表用的 SessionMeta */
+function assembleMeta(
+  parsed: ParsedSessionMeta,
+  args: { rootId: string; filePath: string; fileBase: string; mtimeMs: number; size: number }
+): SessionMeta {
   return {
-    id,
-    title,
-    summary: truncateText(firstUserText, SUMMARY_MAX),
-    firstUserText,
-    cwd,
-    createdAt,
-    model: model || undefined,
-    agent
-  }
-}
-
-async function buildSessionMeta(
-  filePath: string,
-  root: SessionRootInfo | null,
-  st: Stats
-): Promise<SessionMeta> {
-  const head = await readHead(filePath, HEAD_BYTES)
-  const tail = st.size > HEAD_BYTES ? await readTail(filePath, TAIL_BYTES, st.size) : ''
-  const fileBase = basename(filePath).replace(/\.jsonl$/i, '')
-  const parsed = parseSessionMeta(head, tail, fileBase, root)
-
-  // 有些会话开头是一整段超长 system prompt，16KB 头部里根本没有 user 记录。
-  // 这时只补读一次更大的头部找首条 user 文本，其余字段仍以头尾解析结果为准。
-  if (!parsed.firstUserText && st.size > HEAD_BYTES) {
-    const widerHead = await readHead(filePath, Math.min(st.size, META_USER_SCAN_BYTES))
-    const wider = parseSessionMeta(widerHead, '', fileBase, root)
-    if (wider.firstUserText) {
-      parsed.firstUserText = wider.firstUserText
-      parsed.summary = truncateText(wider.firstUserText, SUMMARY_MAX)
-      if (parsed.title === truncateText(fileBase, TITLE_MAX)) {
-        parsed.title = truncateText(wider.firstUserText, TITLE_MAX)
-      }
-    }
-  }
-  return {
-    rootId: root?.id ?? '',
-    id: parsed.id || fileBase,
-    filePath,
+    rootId: args.rootId,
+    id: parsed.id || args.fileBase,
+    filePath: args.filePath,
     title: parsed.title,
     summary: parsed.summary,
     cwd: parsed.cwd,
     createdAt: parsed.createdAt,
-    updatedAt: st.mtime.toISOString(),
+    updatedAt: new Date(args.mtimeMs).toISOString(),
     model: parsed.model,
     agent: parsed.agent,
-    size: st.size
+    size: args.size
   }
-}
-
-/** 读取单个会话文件的元信息（不校验 root 归属，供内部与验证脚本使用） */
-export async function readSessionMeta(
-  filePath: string,
-  root: SessionRootInfo | null = null
-): Promise<SessionMeta> {
-  return buildSessionMeta(filePath, root, await lstat(filePath))
 }
 
 /**
@@ -494,20 +334,6 @@ async function collectSessionFiles(root: string): Promise<string[]> {
   return files
 }
 
-/** 固定大小的并发池，避免一次性打开成百上千个文件 */
-async function mapPool<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
-  const results = new Array<R>(items.length)
-  let cursor = 0
-  const worker = async (): Promise<void> => {
-    while (cursor < items.length) {
-      const index = cursor++
-      results[index] = await fn(items[index])
-    }
-  }
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker))
-  return results
-}
-
 interface CachedSessionMeta {
   mtimeMs: number
   size: number
@@ -521,6 +347,12 @@ const metaCache = new Map<string, CachedSessionMeta>()
 /** 遍历所有会话根目录，读取轻量元数据索引，按修改时间倒序 */
 export async function listSessions(): Promise<SessionMeta[]> {
   const roots = (await resolveSessionRoots()).filter((root) => root.exists)
+  // 每个 root 的 realpath 只解析一次，供下方逐文件包含性校验复用（避免 syscall 放大）
+  const realRoots = new Map<string, string | null>()
+  for (const root of roots) {
+    realRoots.set(root.id, await resolveRealSessionRoot(root))
+  }
+
   const groups = await Promise.all(
     roots.map(async (root) => ({ root, files: await collectSessionFiles(root.path) }))
   )
@@ -529,11 +361,23 @@ export async function listSessions(): Promise<SessionMeta[]> {
   const alive = new Set(tasks.map(({ filePath }) => normalizeId(filePath)))
   for (const key of metaCache.keys()) if (!alive.has(key)) metaCache.delete(key)
 
-  const metas = await mapPool(tasks, SCAN_CONCURRENCY, async ({ root, filePath }) => {
-    const key = normalizeId(filePath)
+  const results: (SessionMeta | null)[] = new Array<SessionMeta | null>(tasks.length).fill(null)
+  /** 缓存未命中、待 worker 解析的文件（含回填到 results 的下标） */
+  const misses: {
+    index: number
+    root: SessionRootInfo
+    filePath: string
+    fileBase: string
+    size: number
+    mtimeMs: number
+  }[] = []
+
+  // 主进程只做 lstat / 缓存命中 / 路径安全校验（安全边界不出主进程），解析交给 worker
+  await mapPool(tasks, SCAN_CONCURRENCY, async ({ root, filePath }, index) => {
     try {
       const st = await lstat(filePath)
-      if (!st.isFile()) return null
+      if (!st.isFile()) return
+      const key = normalizeId(filePath)
       const cached = metaCache.get(key)
       if (
         cached &&
@@ -541,26 +385,82 @@ export async function listSessions(): Promise<SessionMeta[]> {
         cached.size === st.size &&
         cached.rootId === root.id
       ) {
-        return cached.meta
+        results[index] = cached.meta
+        return
       }
-      const resolved = await assertSessionPathInRoots([root], filePath)
-      const meta = await buildSessionMeta(resolved, root, st)
-      // 列表/删除/查看都按渲染层传回的原始路径定位，保持与 resolveSessionRoots 一致
-      meta.filePath = filePath
-      metaCache.set(key, { mtimeMs: st.mtimeMs, size: st.size, rootId: root.id, meta })
-      return meta
-    } catch {
+      if (!/\.jsonl$/i.test(key)) return
+      const realTarget = normalizeId(await realpath(filePath))
+      const realRoot = realRoots.get(root.id)
+      if (!realRoot || !isInsideRealPath(realRoot, realTarget)) return
+      misses.push({
+        index,
+        root,
+        filePath,
+        fileBase: basename(filePath).replace(/\.jsonl$/i, ''),
+        size: st.size,
+        mtimeMs: st.mtimeMs
+      })
+    } catch (error) {
       // 单个文件读失败或路径校验失败不影响整体列表
-      return null
+      logWarn('sessions', `会话文件读取失败，已跳过: ${filePath}`, error)
     }
   })
 
-  return metas
+  const parsedByPath = await withWorker<Record<string, ParsedSessionMeta>>(
+    {
+      op: 'meta',
+      tasks: misses.map(({ filePath, fileBase, root, size }) => ({
+        filePath,
+        fileBase,
+        root,
+        size
+      }))
+    },
+    async () => {
+      // 回退：worker 不可用时在主进程解析（牺牲流畅度保功能）
+      const out: Record<string, ParsedSessionMeta> = {}
+      await mapPool(misses, SCAN_CONCURRENCY, async (task) => {
+        try {
+          out[task.filePath] = await buildParsedMeta(
+            task.filePath,
+            task.fileBase,
+            task.root,
+            task.size
+          )
+        } catch (error) {
+          logWarn('sessions', `会话元数据解析失败: ${task.filePath}`, error)
+        }
+      })
+      return out
+    }
+  )
+
+  for (const task of misses) {
+    const parsed = parsedByPath[task.filePath]
+    if (!parsed) continue
+    const meta = assembleMeta(parsed, {
+      rootId: task.root.id,
+      filePath: task.filePath,
+      fileBase: task.fileBase,
+      mtimeMs: task.mtimeMs,
+      size: task.size
+    })
+    // 列表/删除/查看都按渲染层传回的原始路径定位，保持与 resolveSessionRoots 一致
+    metaCache.set(normalizeId(task.filePath), {
+      mtimeMs: task.mtimeMs,
+      size: task.size,
+      rootId: task.root.id,
+      meta
+    })
+    results[task.index] = meta
+  }
+
+  return results
     .filter((meta): meta is SessionMeta => meta !== null)
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
 }
 
-/** 读取单个会话文件原始文本（供只读查看），过大截断 */
+/** 读取单个会话文件的原始文本（供只读查看），过大截断 */
 export async function readSessionRaw(filePath: string): Promise<SessionRaw> {
   const resolved = await assertSessionPath(filePath)
   const st = await lstat(resolved)
@@ -571,172 +471,40 @@ export async function readSessionRaw(filePath: string): Promise<SessionRaw> {
   return { filePath: resolved, content: await readFile(resolved, 'utf-8'), truncated: false }
 }
 
-function recordTimestamp(rec: Record<string, unknown>): string {
-  const ts = rec.timestamp
-  if (typeof ts === 'string' && ts) return ts
-  if (typeof ts === 'number' && Number.isFinite(ts)) {
-    const date = new Date(ts)
-    if (!Number.isNaN(date.getTime())) return date.toISOString()
-  }
-  return ''
+/** 读取单个会话文件的元信息（不校验 root 归属，供内部使用） */
+export async function readSessionMeta(
+  filePath: string,
+  root: SessionRootInfo | null = null
+): Promise<SessionMeta> {
+  const st = await lstat(filePath)
+  const fileBase = basename(filePath).replace(/\.jsonl$/i, '')
+  const parsed = await buildParsedMeta(filePath, fileBase, root, st.size)
+  return assembleMeta(parsed, {
+    rootId: root?.id ?? '',
+    filePath,
+    fileBase,
+    mtimeMs: st.mtimeMs,
+    size: st.size
+  })
 }
 
-function messageTimestamp(message: Record<string, unknown>): string {
-  const ts = message.timestamp
-  if (typeof ts === 'number' && Number.isFinite(ts)) {
-    const date = new Date(ts)
-    if (!Number.isNaN(date.getTime())) return date.toISOString()
-  }
-  return ''
-}
-
-function compactArgs(value: unknown): string {
-  if (value === undefined || value === null) return ''
-  try {
-    const json = JSON.stringify(value)
-    return typeof json === 'string' ? truncateText(json, TEXT_BLOCK_MAX) : ''
-  } catch {
-    return ''
-  }
-}
-
-/** 只取阅读器会展示的 totalTokens，其余 usage 字段一律不进 IPC */
-function normalizeTokens(value: unknown): number {
-  if (typeof value !== 'object' || value === null) return 0
-  return asNumber((value as Record<string, unknown>).totalTokens)
-}
-
-/**
- * 解析单条 message 记录为结构化消息。
- * 只拷贝展示所需字段，providerPayload / details / toolResult.details /
- * contextSnapshot / thinkingSignature 等大字段全部剥离。
- */
-function parseSessionMessage(message: Record<string, unknown>, ts: string): SessionMessage {
-  const role = asString(message.role) as SessionMessageRole
-  const texts: string[] = []
-  const thinkings: string[] = []
-  const toolCalls: SessionToolCall[] = []
-  const content = message.content
-
-  if (typeof content === 'string') {
-    const text = cleanDisplayText(stripAnsi(content))
-    if (text) texts.push(truncateText(text, TEXT_BLOCK_MAX))
-  } else if (Array.isArray(content)) {
-    for (const item of content) {
-      if (typeof item !== 'object' || item === null) continue
-      const block = item as Record<string, unknown>
-      if (block.type === 'text') {
-        const text = cleanDisplayText(stripAnsi(asString(block.text)))
-        if (text) texts.push(truncateText(text, TEXT_BLOCK_MAX))
-      } else if (block.type === 'thinking') {
-        const thinking = cleanDisplayText(
-          stripAnsi(asString(block.thinking) || asString(block.text))
-        )
-        if (thinking) thinkings.push(truncateText(thinking, TEXT_BLOCK_MAX))
-      } else if (block.type === 'toolCall') {
-        toolCalls.push({
-          id: asString(block.id),
-          name: asString(block.name) || '未知工具',
-          args: compactArgs(block.arguments ?? block.args)
-        })
-      }
-    }
-  }
-
-  const result: SessionMessage = {
-    role,
-    text: texts.join('\n'),
-    ts: ts || messageTimestamp(message)
-  }
-  if (thinkings.length) result.thinking = thinkings.join('\n')
-  if (toolCalls.length) result.toolCalls = toolCalls
-
-  if (role === 'toolResult') {
-    result.toolCallId = asString(message.toolCallId)
-    result.toolName = asString(message.toolName) || '未知工具'
-    result.isError = message.isError === true
-  }
-  if (role === 'assistant') {
-    const tokens = normalizeTokens(message.usage)
-    if (tokens > 0) result.tokens = tokens
-    const model = normalizeMessageModel(message)
-    if (model) result.model = model
-    const stopReason = asString(message.stopReason)
-    const errorMessage = asString(message.errorMessage)
-    if (errorMessage || stopReason === 'error' || stopReason === 'aborted') {
-      result.errorMessage = errorMessage || `${stopReason}（未提供错误详情）`
-    }
-  }
-  return result
-}
-
-/**
- * 按需加载结构化全文：整文件读（上限 24MB，超出截断），逐行解析 type:message 记录，
- * 同时汇总消息/工具/错误计数、tokens、模型与起止时间。
- */
+/** 按需加载结构化全文：路径校验后交给 worker 解析（上限 24MB，超出截断） */
 export async function loadTranscript(filePath: string): Promise<SessionTranscript> {
   const resolved = await assertSessionPath(filePath)
-  const st = await lstat(resolved)
-  const truncated = st.size > TRANSCRIPT_MAX_BYTES
-  const content = truncated
-    ? await readHead(resolved, TRANSCRIPT_MAX_BYTES)
-    : await readFile(resolved, 'utf-8')
-  const lines = content.split('\n')
-  if (truncated) lines.pop() // 截断处最后一行通常残破
-
-  const messages: SessionMessage[] = []
-  const stats: SessionStats = {
-    messages: 0,
-    questions: 0,
-    toolCalls: 0,
-    errors: 0,
-    totalTokens: 0,
-    models: [],
-    startedAt: '',
-    endedAt: ''
-  }
-  const models = new Set<string>()
-
-  for (const line of lines) {
-    const trimmed = line.trim()
-    if (!trimmed) continue
-    let rec: unknown
-    try {
-      rec = JSON.parse(trimmed)
-    } catch {
-      continue
-    }
-    if (typeof rec !== 'object' || rec === null) continue
-    const record = rec as Record<string, unknown>
-    const ts = recordTimestamp(record)
-    if (ts && !stats.startedAt) stats.startedAt = ts
-    if (ts) stats.endedAt = ts
-
-    if (record.type === 'model_change') {
-      const model = normalizeModelChange(record)
-      if (model) models.add(model)
-      continue
-    }
-    if (record.type !== 'message') continue
-    const raw = record.message
-    if (typeof raw !== 'object' || raw === null) continue
-    const rawMessage = raw as Record<string, unknown>
-    const role = asString(rawMessage.role)
-    if (role !== 'user' && role !== 'assistant' && role !== 'toolResult') continue
-
-    const message = parseSessionMessage(rawMessage, ts)
-    messages.push(message)
-    stats.messages++
-    if (role === 'user') stats.questions++
-    stats.toolCalls += message.toolCalls?.length ?? 0
-    if (message.errorMessage) stats.errors++
-    if (role === 'toolResult' && message.isError) stats.errors++
-    stats.totalTokens += message.tokens ?? 0
-    if (message.model) models.add(message.model)
-  }
-
-  stats.models = [...models]
-  return { filePath: resolved, messages, stats, truncated }
+  const parsed = await withWorker<{
+    messages: SessionTranscript['messages']
+    stats: SessionTranscript['stats']
+    truncated: boolean
+  }>({ op: 'transcript', filePath: resolved }, async () => {
+    // 回退：worker 不可用时在主进程读 + 解析
+    const st = await lstat(resolved)
+    const truncated = st.size > TRANSCRIPT_MAX_BYTES
+    const content = truncated
+      ? await readHead(resolved, TRANSCRIPT_MAX_BYTES)
+      : await readFile(resolved, 'utf-8')
+    return buildTranscriptFromContent(content, truncated)
+  })
+  return { filePath: resolved, ...parsed }
 }
 
 /** Resolve the existing working directory recorded inside a validated session file. */

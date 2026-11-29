@@ -19,6 +19,10 @@ files:
   - '!{tsconfig.json,tsconfig.node.json,tsconfig.web.json}'
 asarUnpack:
   - resources/**
+  # worker_threads 无法可靠从 asar 内加载，解包后按 app.asar.unpacked 路径启动；
+  # worker 与主进程共享的 chunk 也在 worker 侧按相对路径 require，一并解包
+  - out/main/sessionWorker.js
+  - out/main/chunks/**
 win:
   executableName: omp-switch
 nsis:

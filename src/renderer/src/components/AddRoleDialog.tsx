@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react'
 import { Plus } from 'lucide-react'
+import { OMP_ROLE_DESCRIPTIONS } from '@shared/types'
 import { Button } from './ui/button'
 import { Input } from './ui/input'
 import { Label } from './ui/label'
@@ -80,6 +81,9 @@ export default function AddRoleDialog({
                     variant="outline"
                     size="sm"
                     className="h-7 rounded-full px-3 font-mono text-xs"
+                    title={
+                      OMP_ROLE_DESCRIPTIONS[role as keyof typeof OMP_ROLE_DESCRIPTIONS] ?? role
+                    }
                     onClick={() => setName(role)}
                   >
                     {role}

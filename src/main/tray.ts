@@ -8,6 +8,8 @@ import {
 } from 'electron'
 import type { AgentId } from '../shared/types'
 import { modelKey } from '../shared/modelRef'
+import { withConfigLock } from './lib/fileio'
+import { logError } from './lib/logger'
 import { getAdapter, listAdapters } from './agents'
 
 interface TraySetupOptions {
@@ -97,17 +99,23 @@ async function switchDefault(
 ): Promise<void> {
   const adapter = getAdapter(agentId)
   try {
-    const state = await adapter.readSwitchState()
-    // 保留原有 effort/thinkingLevel，只换 provider/model
-    const effort = state.roles.default?.effort
-    state.roles.default = { provider, model, effort }
-    await adapter.writeSwitchState(state)
-    options.onStateChanged(agentId)
+    // 读改写整体串行：托盘连点或与渲染层保存并发时不会互相覆盖
+    const effort = await withConfigLock(async () => {
+      const state = await adapter.readSwitchState()
+      // 保留原有 effort/thinkingLevel，只换 provider/model
+      const previous = state.roles.default?.effort
+      state.roles.default = { provider, model, effort: previous }
+      await adapter.writeSwitchState(state)
+      options.onStateChanged(agentId)
+      return previous
+    })
     new Notification({
       title: `${adapter.label} 已切换`,
       body: `default → ${provider}/${model}${effort ? `:${effort}` : ''}`
     }).show()
   } catch (error) {
+    // 托盘只有一行失败通知，写日志留排查线索（并发写、YAML 解析失败等）
+    logError('tray', `托盘切换默认模型失败: ${provider}/${model}`, error)
     new Notification({
       title: `${adapter.label} 切换失败`,
       body: error instanceof Error ? error.message : String(error)

@@ -3,7 +3,6 @@ import { toast } from 'sonner'
 import type {
   AgentId,
   AgentStatus,
-  AppConfig,
   AppConfigResult,
   ProviderMap,
   SkillRepo,
@@ -71,7 +70,7 @@ interface AppState {
   setPage: (page: PageId) => void
   setAgent: (agent: AgentId) => void
   setTheme: (theme: Theme) => void
-  setCloseBehavior: (value: CloseBehavior) => void
+  setCloseBehavior: (value: CloseBehavior) => Promise<void>
   /** 主进程推送的更新事件 → 落 store（先置 checking/downloading 再调 IPC，防事件间隙丢状态） */
   setUpdaterEvent: (event: UpdaterEvent) => void
   /** 检查应用更新（启动默认触发一次；设置页「关于」进入时也会触发） */
@@ -123,27 +122,50 @@ export function errorMessage(error: unknown): string {
   return raw.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 }
 
-/** 配置文件原始内容，写回时保留未知字段（如后续的 skills/mcp 配置） */
-let fileConfig: AppConfig = {}
+/**
+ * 配置文件里「技能目录是否由用户自定义」（config.skills.dir 的原始状态）。
+ * store 的 skillsDir 会被 ensureSkillsDir 填充为解析后的默认路径（仅供展示），
+ * 不能据此判断是否要写 skills.dir，所以单独记录；null = 未自定义。
+ */
+let skillsDirFromConfig: string | null = null
 
-/** 把当前偏好合并进配置文件整体写回（失败仅提示，不回滚 UI），返回落盘 promise */
+/**
+ * 把渲染层拥有的偏好提交给主进程合并落盘（主进程在读锁内与磁盘最新内容合并，
+ * ompProfile 等主进程管理的键不受影响）。失败仅提示，不回滚 UI。
+ */
 function persistAppConfig(): Promise<void> {
-  const { theme, closeBehavior, websites, agentOrder, hiddenAgents, appConfigIssue } =
-    useApp.getState()
+  const {
+    theme,
+    closeBehavior,
+    websites,
+    agentOrder,
+    hiddenAgents,
+    skillsSyncMode,
+    skillsRepos,
+    sessionsCustomDirs,
+    appConfigIssue
+  } = useApp.getState()
   if (appConfigIssue) {
     toast.error('应用配置已损坏，恢复或重置前不会覆盖原文件')
     return Promise.resolve()
   }
-  fileConfig = {
-    ...fileConfig,
-    theme,
-    closeBehavior,
-    websites,
-    agents: { order: agentOrder, hidden: hiddenAgents }
-  }
-  return window.api.writeAppConfig(fileConfig).catch((error) => {
-    toast.error(`应用配置保存失败：${errorMessage(error)}`)
-  })
+  return window.api
+    .mergeAppConfig({
+      theme,
+      closeBehavior,
+      websites,
+      agents: { order: agentOrder, hidden: hiddenAgents },
+      skills: {
+        // 未自定义时不写 dir 键，保留磁盘上的原值（undefined 经 JSON 序列化即缺省）
+        ...(skillsDirFromConfig ? { dir: skillsDirFromConfig } : {}),
+        syncMode: skillsSyncMode,
+        repos: skillsRepos
+      },
+      sessions: { customDirs: sessionsCustomDirs }
+    })
+    .catch((error) => {
+      toast.error(`应用配置保存失败：${errorMessage(error)}`)
+    })
 }
 
 /** 归一化目录路径用于比较（Windows 大小写不敏感、统一分隔符、去尾斜杠） */
@@ -218,7 +240,8 @@ export const useApp = create<AppState>((set, get) => ({
   setCloseBehavior: (value) => {
     storeCloseBehavior(value)
     set({ closeBehavior: value })
-    persistAppConfig()
+    // 返回落盘 promise：关闭确认框「记住选择并退出」前需要等它完成，防止 quit 抢在写盘前
+    return persistAppConfig()
   },
 
   setUpdaterEvent: (event) => set({ updater: event }),
@@ -248,7 +271,7 @@ export const useApp = create<AppState>((set, get) => ({
       if (!path) return // 用户取消
       set({ appConfigPath: path })
       // 未自定义技能目录时，默认路径跟随配置目录变化，重新解析
-      if (!fileConfig.skills?.dir) {
+      if (skillsDirFromConfig === null) {
         set({ skillsDir: '' })
         void get().ensureSkillsDir()
       }
@@ -317,9 +340,8 @@ export const useApp = create<AppState>((set, get) => ({
       const dir = await window.api.changeSkillsDir()
       if (!dir) return // 用户取消
       set({ skillsDir: dir })
-      // 自定义目录写入 config，主进程之后按 config 解析
-      fileConfig = { ...fileConfig, skills: { ...fileConfig.skills, dir } }
-      persistAppConfig()
+      // 主进程在迁移成功后已把 skills.dir 写入 config（写入失败会抛错走 catch）
+      skillsDirFromConfig = dir
       toast.success('技能存储位置已更改')
     } catch (error) {
       toast.error(`更改技能存储位置失败：${errorMessage(error)}`)
@@ -333,7 +355,6 @@ export const useApp = create<AppState>((set, get) => ({
     try {
       // 先重建所有已同步项，成功后再持久化，避免半途失败时配置与磁盘不一致
       await window.api.resyncSkills(mode)
-      fileConfig = { ...fileConfig, skills: { ...fileConfig.skills, syncMode: mode } }
       persistAppConfig()
       toast.success(mode === 'symlink' ? '已切换为软链接同步' : '已切换为文件复制同步')
     } catch (error) {
@@ -346,14 +367,12 @@ export const useApp = create<AppState>((set, get) => ({
     const next = [...get().skillsRepos.filter((r) => r.repo !== repo.repo), repo]
     next.sort((a, b) => a.repo.localeCompare(b.repo))
     set({ skillsRepos: next })
-    fileConfig = { ...fileConfig, skills: { ...fileConfig.skills, repos: next } }
     persistAppConfig()
   },
 
   removeSkillRepo: (repo) => {
     const next = get().skillsRepos.filter((r) => r.repo !== repo)
     set({ skillsRepos: next })
-    fileConfig = { ...fileConfig, skills: { ...fileConfig.skills, repos: next } }
     persistAppConfig()
   },
 
@@ -367,7 +386,6 @@ export const useApp = create<AppState>((set, get) => ({
       }
       const next = [...get().sessionsCustomDirs, dir]
       set({ sessionsCustomDirs: next })
-      fileConfig = { ...fileConfig, sessions: { ...fileConfig.sessions, customDirs: next } }
       await persistAppConfig()
       toast.success('已添加会话目录')
     } catch (error) {
@@ -379,7 +397,6 @@ export const useApp = create<AppState>((set, get) => ({
     const target = normalizeDir(dir)
     const next = get().sessionsCustomDirs.filter((d) => normalizeDir(d) !== target)
     set({ sessionsCustomDirs: next })
-    fileConfig = { ...fileConfig, sessions: { ...fileConfig.sessions, customDirs: next } }
     await persistAppConfig()
   },
 
@@ -412,7 +429,10 @@ export const useApp = create<AppState>((set, get) => ({
               backupError: result.backupError
             }
           : null
-      fileConfig = config
+      skillsDirFromConfig =
+        typeof config.skills?.dir === 'string' && config.skills.dir.trim() !== ''
+          ? config.skills.dir
+          : null
       const theme = config.theme ?? getStoredTheme()
       const closeBehavior = config.closeBehavior ?? getCloseBehavior()
       const websites = config.websites ?? readLegacyWebsites()

@@ -249,11 +249,15 @@ export default function App(): React.JSX.Element {
                   </div>
                 )}
 
-                {/* 供应商 / 模型切换整体在滚动区内 */}
+                {/* 自管滚动的页面（头部固定、列表内部滚动）；其余页面整体在滚动区内 */}
                 <div
                   className={cn(
                     'min-h-0 flex-1',
-                    page === 'providers' || page === 'plugins'
+                    page === 'providers' ||
+                      page === 'plugins' ||
+                      page === 'switch' ||
+                      page === 'config' ||
+                      page === 'rules'
                       ? 'overflow-hidden'
                       : 'overflow-y-auto pb-6'
                   )}

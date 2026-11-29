@@ -12,7 +12,7 @@ import type { AgentAdapter } from './agents/types'
 import { isPlainObject } from './agents/types'
 import { getAdapter, listAdapters } from './agents'
 import { getConfigDir } from './appConfig'
-import { readTextFile, writeTextFileSafe } from './lib/fileio'
+import { readTextFile, withConfigLock, writeTextFileSafe } from './lib/fileio'
 
 /**
  * MCP 服务器统一管理：定义存中央库（<配置目录>/mcp-servers.json），同步时将
@@ -298,81 +298,85 @@ export async function saveMcpServer(request: McpSaveRequest): Promise<void> {
   validateServerConfig(name, config)
   const desired = desiredAgentSet(request.agents)
 
-  const storeSnapshot = await readMcpFile(await storePath())
-  const storeServers = { ...serversOf(storeSnapshot.root, storeSnapshot.path) }
-  if (originalName && !(originalName in storeServers)) {
-    throw new Error(`中央库中不存在要编辑的 MCP 服务器：${originalName}`)
-  }
-  if ((!originalName || originalName !== name) && name in storeServers) {
-    throw new Error(`已存在同名 MCP 服务器：${name}`)
-  }
-
-  if (originalName && originalName !== name) delete storeServers[originalName]
-  storeServers[name] = config
-  const storeRoot = cloneRoot(storeSnapshot.root)
-  setServers(storeRoot, storeServers)
-  const plans: McpWritePlan[] = [{ snapshot: storeSnapshot, root: storeRoot }]
-
-  // 写入前先读取并校验全部目标，任何一个损坏都不会产生部分提交。
-  for (const adapter of listAdapters()) {
-    const snapshot = await readMcpFile(adapter.mcpPath)
-    const nextRoot = cloneRoot(snapshot.root)
-    const currentServers = serversOf(snapshot.root, snapshot.path)
-    const nextServers = { ...currentServers }
-    const sourceName = originalName ?? name
-    const hadSource = originalName !== null && sourceName in currentServers
-    const isRename = originalName !== null && originalName !== name
-
-    if (isRename && hadSource && name in currentServers) {
-      throw new Error(`${snapshot.path} 已存在同名 MCP 服务器「${name}」，无法安全改名`)
+  await withConfigLock(async () => {
+    const storeSnapshot = await readMcpFile(await storePath())
+    const storeServers = { ...serversOf(storeSnapshot.root, storeSnapshot.path) }
+    if (originalName && !(originalName in storeServers)) {
+      throw new Error(`中央库中不存在要编辑的 MCP 服务器：${originalName}`)
     }
-    if (isRename) {
-      delete nextServers[sourceName]
-      if (adapter.id === 'omp') removeOmpSelectors(nextRoot, snapshot.path, sourceName)
+    if ((!originalName || originalName !== name) && name in storeServers) {
+      throw new Error(`已存在同名 MCP 服务器：${name}`)
     }
 
-    if (desired.has(adapter.id)) {
-      nextServers[name] = config
-      if (adapter.id === 'omp') enableOmpServer(nextRoot, snapshot.path, name)
-    } else if (hadSource) {
-      if (adapter.id === 'omp') {
-        // OMP 停用时保留定义以便后续重新启用，并通过 denylist 明确停用。
-        nextServers[name] = config
-        disableOmpServer(nextRoot, snapshot.path, name)
-      } else {
-        delete nextServers[name]
+    if (originalName && originalName !== name) delete storeServers[originalName]
+    storeServers[name] = config
+    const storeRoot = cloneRoot(storeSnapshot.root)
+    setServers(storeRoot, storeServers)
+    const plans: McpWritePlan[] = [{ snapshot: storeSnapshot, root: storeRoot }]
+
+    // 写入前先读取并校验全部目标，任何一个损坏都不会产生部分提交。
+    for (const adapter of listAdapters()) {
+      const snapshot = await readMcpFile(adapter.mcpPath)
+      const nextRoot = cloneRoot(snapshot.root)
+      const currentServers = serversOf(snapshot.root, snapshot.path)
+      const nextServers = { ...currentServers }
+      const sourceName = originalName ?? name
+      const hadSource = originalName !== null && sourceName in currentServers
+      const isRename = originalName !== null && originalName !== name
+
+      if (isRename && hadSource && name in currentServers) {
+        throw new Error(`${snapshot.path} 已存在同名 MCP 服务器「${name}」，无法安全改名`)
       }
+      if (isRename) {
+        delete nextServers[sourceName]
+        if (adapter.id === 'omp') removeOmpSelectors(nextRoot, snapshot.path, sourceName)
+      }
+
+      if (desired.has(adapter.id)) {
+        nextServers[name] = config
+        if (adapter.id === 'omp') enableOmpServer(nextRoot, snapshot.path, name)
+      } else if (hadSource) {
+        if (adapter.id === 'omp') {
+          // OMP 停用时保留定义以便后续重新启用，并通过 denylist 明确停用。
+          nextServers[name] = config
+          disableOmpServer(nextRoot, snapshot.path, name)
+        } else {
+          delete nextServers[name]
+        }
+      }
+
+      setAgentServers(nextRoot, nextServers)
+      plans.push({ snapshot, root: nextRoot })
     }
 
-    setAgentServers(nextRoot, nextServers)
-    plans.push({ snapshot, root: nextRoot })
-  }
-
-  await commitTransaction(plans)
+    await commitTransaction(plans)
+  })
 }
 
 /** 删除服务器：中央库、所有 Agent 定义和 OMP selector 在同一事务中提交。 */
 export async function deleteMcpServer(name: string): Promise<void> {
   if (typeof name !== 'string' || name.trim() === '') throw new Error('MCP 服务器名称不能为空')
 
-  const storeSnapshot = await readMcpFile(await storePath())
-  const storeRoot = cloneRoot(storeSnapshot.root)
-  const storeServers = { ...serversOf(storeSnapshot.root, storeSnapshot.path) }
-  delete storeServers[name]
-  setServers(storeRoot, storeServers)
-  const plans: McpWritePlan[] = [{ snapshot: storeSnapshot, root: storeRoot }]
+  await withConfigLock(async () => {
+    const storeSnapshot = await readMcpFile(await storePath())
+    const storeRoot = cloneRoot(storeSnapshot.root)
+    const storeServers = { ...serversOf(storeSnapshot.root, storeSnapshot.path) }
+    delete storeServers[name]
+    setServers(storeRoot, storeServers)
+    const plans: McpWritePlan[] = [{ snapshot: storeSnapshot, root: storeRoot }]
 
-  for (const adapter of listAdapters()) {
-    const snapshot = await readMcpFile(adapter.mcpPath)
-    const nextRoot = cloneRoot(snapshot.root)
-    const nextServers = { ...serversOf(snapshot.root, snapshot.path) }
-    delete nextServers[name]
-    setAgentServers(nextRoot, nextServers)
-    if (adapter.id === 'omp') removeOmpSelectors(nextRoot, snapshot.path, name)
-    plans.push({ snapshot, root: nextRoot })
-  }
+    for (const adapter of listAdapters()) {
+      const snapshot = await readMcpFile(adapter.mcpPath)
+      const nextRoot = cloneRoot(snapshot.root)
+      const nextServers = { ...serversOf(snapshot.root, snapshot.path) }
+      delete nextServers[name]
+      setAgentServers(nextRoot, nextServers)
+      if (adapter.id === 'omp') removeOmpSelectors(nextRoot, snapshot.path, name)
+      plans.push({ snapshot, root: nextRoot })
+    }
 
-  await commitTransaction(plans)
+    await commitTransaction(plans)
+  })
 }
 
 /** 启用/停用单个目标；即使单文件写入失败，也恢复其事务前内容。 */
@@ -385,26 +389,29 @@ export async function toggleMcpServer(
   if (typeof enabled !== 'boolean') throw new Error('enabled 必须是布尔值')
 
   const adapter = getAdapter(agentId)
-  const storeSnapshot = await readMcpFile(await storePath())
-  const store = serversOf(storeSnapshot.root, storeSnapshot.path)
-  const config = store[name]
-  if (enabled && !config) throw new Error(`中央库中不存在 MCP 服务器：${name}`)
 
-  const snapshot = await readMcpFile(adapter.mcpPath)
-  const nextRoot = cloneRoot(snapshot.root)
-  const currentServers = serversOf(snapshot.root, snapshot.path)
-  const nextServers = { ...currentServers }
+  await withConfigLock(async () => {
+    const storeSnapshot = await readMcpFile(await storePath())
+    const store = serversOf(storeSnapshot.root, storeSnapshot.path)
+    const config = store[name]
+    if (enabled && !config) throw new Error(`中央库中不存在 MCP 服务器：${name}`)
 
-  if (enabled) {
-    nextServers[name] = config
-    if (adapter.id === 'omp') enableOmpServer(nextRoot, snapshot.path, name)
-  } else if (adapter.id === 'omp') {
-    if (name in currentServers) disableOmpServer(nextRoot, snapshot.path, name)
-    else removeOmpSelectors(nextRoot, snapshot.path, name)
-  } else {
-    delete nextServers[name]
-  }
+    const snapshot = await readMcpFile(adapter.mcpPath)
+    const nextRoot = cloneRoot(snapshot.root)
+    const currentServers = serversOf(snapshot.root, snapshot.path)
+    const nextServers = { ...currentServers }
 
-  setAgentServers(nextRoot, nextServers)
-  await commitTransaction([{ snapshot, root: nextRoot }])
+    if (enabled) {
+      nextServers[name] = config
+      if (adapter.id === 'omp') enableOmpServer(nextRoot, snapshot.path, name)
+    } else if (adapter.id === 'omp') {
+      if (name in currentServers) disableOmpServer(nextRoot, snapshot.path, name)
+      else removeOmpSelectors(nextRoot, snapshot.path, name)
+    } else {
+      delete nextServers[name]
+    }
+
+    setAgentServers(nextRoot, nextServers)
+    await commitTransaction([{ snapshot, root: nextRoot }])
+  })
 }

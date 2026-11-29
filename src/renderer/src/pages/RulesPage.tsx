@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { BookOpen, FolderOpen, Loader2, Pencil, Pin, Plus, RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
 import type { RuleFileInfo } from '@shared/types'
@@ -24,18 +24,23 @@ export default function RulesPage(): React.JSX.Element {
   const { agent, statuses } = useApp()
   const [files, setFiles] = useState<RuleFileInfo[] | null>(null)
   const [editing, setEditing] = useState<RuleFileInfo | null>(null)
+  /** 请求序号：快速切换 Agent 时丢弃过期响应，防止列表显示成旧 Agent 的规则 */
+  const loadSeqRef = useRef(0)
 
   // promise 链写法：setState 都在回调里，避免 effect 中同步 setState
-  const load = useCallback(
-    (): Promise<void> =>
-      window.api
-        .readRules(agent)
-        .then((result) => setFiles(result))
-        .catch((error) => {
-          toast.error(`读取规则文件失败：${errorMessage(error)}`)
-        }),
-    [agent]
-  )
+  const load = useCallback((): Promise<void> => {
+    const seq = ++loadSeqRef.current
+    return window.api
+      .readRules(agent)
+      .then((result) => {
+        if (seq !== loadSeqRef.current) return
+        setFiles(result)
+      })
+      .catch((error) => {
+        if (seq !== loadSeqRef.current) return
+        toast.error(`读取规则文件失败：${errorMessage(error)}`)
+      })
+  }, [agent])
 
   useEffect(() => {
     void load()
@@ -44,8 +49,8 @@ export default function RulesPage(): React.JSX.Element {
   const label = statuses.find((s) => s.id === agent)?.label ?? agent
 
   return (
-    <div className="flex flex-col gap-5">
-      <div className="flex items-center justify-between">
+    <div className="flex h-full min-h-0 flex-col gap-5">
+      <div className="flex shrink-0 items-center justify-between">
         <h2 className="text-lg font-semibold">
           全局规则
           <span className="text-muted-foreground ml-2 text-sm font-normal">
@@ -64,7 +69,7 @@ export default function RulesPage(): React.JSX.Element {
           加载中…
         </div>
       ) : (
-        <div className="flex flex-col gap-2.5">
+        <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto pr-1 pb-6">
           {files.map((file) => {
             const meta = KIND_META[file.kind]
             return (

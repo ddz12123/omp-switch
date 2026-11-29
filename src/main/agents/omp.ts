@@ -1,14 +1,32 @@
 import { existsSync, readdirSync } from 'fs'
 import { homedir } from 'os'
 import { join } from 'path'
-import { parseDocument, Document } from 'yaml'
+import { Document, isMap, parseDocument } from 'yaml'
 import type { OmpProfileInfo, ProviderMap, RuleFileSpec, SwitchState } from '../../shared/types'
 import { OMP_EFFORT_LEVELS } from '../../shared/types'
 import { formatModelRef, parseModelRef } from '../../shared/modelRef'
-import { readTextFile, writeTextFileSafe } from '../lib/fileio'
+import { readTextFile, withConfigLock, writeTextFileSafe } from '../lib/fileio'
 import { isPlainObject, type AgentAdapter } from './types'
 import { OMP_CONFIG_SCHEMA } from './configSchema'
 import { getByPath } from '../lib/paths'
+
+/** 递归按键名排序后序列化，与键序无关的结构比较（内容相等即视为未修改） */
+function stableValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stableValue)
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>)
+        .filter(([, v]) => v !== undefined)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([k, v]) => [k, stableValue(v)])
+    )
+  }
+  return value
+}
+
+function sameStructure(a: unknown, b: unknown): boolean {
+  return JSON.stringify(stableValue(a)) === JSON.stringify(stableValue(b))
+}
 
 /**
  * omp (Oh My Pi) 适配器：
@@ -126,9 +144,27 @@ export class OmpAdapter implements AgentAdapter {
   }
 
   async writeProviders(map: ProviderMap): Promise<void> {
-    const doc = await this.readDocument(this.providersPath)
-    doc.setIn(['providers'], doc.createNode(map))
-    await writeTextFileSafe(this.providersPath, doc.toString())
+    await withConfigLock(async () => {
+      const doc = await this.readDocument(this.providersPath)
+      const providersNode = doc.getIn(['providers'])
+      if (!isMap(providersNode)) {
+        // 根键不存在或不是映射时整体创建/替换
+        doc.setIn(['providers'], doc.createNode(map))
+      } else {
+        // 逐键增量写：未触及的供应商节点原样保留（其中的手写注释、空行、键序不丢失）
+        const current: unknown = providersNode.toJS(doc)
+        const currentProviders = isPlainObject(current) ? (current as ProviderMap) : {}
+        for (const [name, provider] of Object.entries(map)) {
+          const prev = currentProviders[name]
+          if (prev !== undefined && sameStructure(prev, provider)) continue
+          doc.setIn(['providers', name], doc.createNode(provider))
+        }
+        for (const name of Object.keys(currentProviders)) {
+          if (!(name in map)) doc.deleteIn(['providers', name])
+        }
+      }
+      await writeTextFileSafe(this.providersPath, doc.toString())
+    })
   }
 
   async readSwitchState(): Promise<SwitchState> {
@@ -147,13 +183,29 @@ export class OmpAdapter implements AgentAdapter {
   }
 
   async writeSwitchState(state: SwitchState): Promise<void> {
-    const doc = await this.readDocument(this.switchPath)
-    const modelRoles: Record<string, string> = {}
-    for (const [role, assignment] of Object.entries(state.roles)) {
-      modelRoles[role] = formatModelRef(assignment)
-    }
-    doc.setIn(['modelRoles'], doc.createNode(modelRoles))
-    await writeTextFileSafe(this.switchPath, doc.toString())
+    await withConfigLock(async () => {
+      const doc = await this.readDocument(this.switchPath)
+      const modelRoles: Record<string, string> = {}
+      for (const [role, assignment] of Object.entries(state.roles)) {
+        modelRoles[role] = formatModelRef(assignment)
+      }
+      const rolesNode = doc.getIn(['modelRoles'])
+      if (!isMap(rolesNode)) {
+        doc.setIn(['modelRoles'], doc.createNode(modelRoles))
+      } else {
+        // 逐角色增量写，modelRoles 下的手写注释与角色顺序尽量保留
+        const current: unknown = rolesNode.toJS(doc)
+        const currentRoles = isPlainObject(current) ? (current as Record<string, unknown>) : {}
+        for (const [role, value] of Object.entries(modelRoles)) {
+          if (currentRoles[role] === value) continue
+          doc.setIn(['modelRoles', role], value)
+        }
+        for (const role of Object.keys(currentRoles)) {
+          if (!(role in modelRoles)) doc.deleteIn(['modelRoles', role])
+        }
+      }
+      await writeTextFileSafe(this.switchPath, doc.toString())
+    })
   }
 
   async readConfigValues(): Promise<Record<string, unknown>> {
@@ -167,15 +219,17 @@ export class OmpAdapter implements AgentAdapter {
   }
 
   async writeConfigValues(updates: Record<string, unknown>, deletes: string[]): Promise<void> {
-    const doc = await this.readDocument(this.switchPath)
-    for (const [key, value] of Object.entries(updates)) {
-      doc.setIn(key.split('.'), doc.createNode(value))
-    }
-    for (const key of deletes) {
-      const path = key.split('.')
-      // 路径不存在时 deleteIn 会抛错，先检查（用户可把未设置的字段选回「未设置」）
-      if (doc.hasIn(path)) doc.deleteIn(path)
-    }
-    await writeTextFileSafe(this.switchPath, doc.toString())
+    await withConfigLock(async () => {
+      const doc = await this.readDocument(this.switchPath)
+      for (const [key, value] of Object.entries(updates)) {
+        doc.setIn(key.split('.'), doc.createNode(value))
+      }
+      for (const key of deletes) {
+        const path = key.split('.')
+        // 路径不存在时 deleteIn 会抛错，先检查（用户可把未设置的字段选回「未设置」）
+        if (doc.hasIn(path)) doc.deleteIn(path)
+      }
+      await writeTextFileSafe(this.switchPath, doc.toString())
+    })
   }
 }

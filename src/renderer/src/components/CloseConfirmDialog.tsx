@@ -22,8 +22,9 @@ export default function CloseConfirmDialog({
   const setCloseBehavior = useApp((s) => s.setCloseBehavior)
   const [remember, setRemember] = useState(false)
 
-  const choose = (action: 'minimize' | 'quit'): void => {
-    if (remember) setCloseBehavior(action)
+  const choose = async (action: 'minimize' | 'quit'): Promise<void> => {
+    // 「记住选择」要先等偏好落盘完成再退出，否则 app.quit() 可能抢在写盘前，下次又弹确认框
+    if (remember) await setCloseBehavior(action).catch(() => undefined)
     window.api.closeAction(action)
     onClose()
   }

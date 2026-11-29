@@ -9,6 +9,7 @@ import { setupUpdater } from './updater'
 import { getMainWindow, setMainWindow } from './window'
 import { inspectAppConfig } from './appConfig'
 import { setOmpProfile } from './agents'
+import { logError } from './lib/logger'
 import {
   configureTrustedRendererUrl,
   assertTrustedIpcSender,
@@ -122,7 +123,7 @@ async function restoreOmpProfile(): Promise<void> {
     setOmpProfile(profile)
   } catch (error) {
     // profile 恢复失败不能阻断启动，退回默认 profile
-    console.error('恢复 omp profile 失败，使用默认 profile', error)
+    logError('app', '恢复 omp profile 失败，使用默认 profile', error)
     setOmpProfile('')
   }
 }

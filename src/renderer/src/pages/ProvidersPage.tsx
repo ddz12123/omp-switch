@@ -22,6 +22,16 @@ import CopyProviderDialog from '../components/CopyProviderDialog'
 import ConfirmDialog from '../components/ConfirmDialog'
 import ConfigFileDialog from '../components/ConfigFileDialog'
 
+/** 徽章内最多展示的角色数，超出部分折叠为 +N（完整列表走 title 提示） */
+const MAX_VISIBLE_ROLES = 4
+
+/** 角色列表折叠为 "a/b/c +N" 形式，避免徽章过长挤爆卡片 */
+const usedByLabel = (roles: string[]): string => {
+  const visible = roles.slice(0, MAX_VISIBLE_ROLES).join('/')
+  const rest = roles.length - MAX_VISIBLE_ROLES
+  return rest > 0 ? `${visible} +${rest}` : visible
+}
+
 export default function ProvidersPage(): React.JSX.Element {
   const { agent, providers, switchState, saveProviders, saveSwitch, importProvider, reload } =
     useApp()
@@ -189,7 +199,8 @@ export default function ProvidersPage(): React.JSX.Element {
                   </div>
 
                   <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-                    <div className="flex items-center gap-2">
+                    {/* flex-wrap：徽章放不下时换行，避免把唯一的可收缩项（名字）挤到 0 宽 */}
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                       <span className="truncate text-base font-semibold">{name}</span>
                       {provider.api && (
                         <Badge
@@ -200,8 +211,12 @@ export default function ProvidersPage(): React.JSX.Element {
                         </Badge>
                       )}
                       {roles.length > 0 && (
-                        <Badge variant="success" className="px-2 text-xs">
-                          使用中 · {roles.join('/')}
+                        <Badge
+                          variant="success"
+                          className="px-2 text-xs"
+                          title={`被角色 ${roles.join(' / ')} 引用`}
+                        >
+                          使用中 · {usedByLabel(roles)}
                         </Badge>
                       )}
                     </div>

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Blocks,
+  CheckCircle2,
   CircleAlert,
   CloudDownload,
   Download,
@@ -19,6 +20,7 @@ import { toast } from 'sonner'
 import type {
   PiLocalExtensionInfo,
   PiPluginInfo,
+  PiPluginOperationEvent,
   PiPluginOperationKind,
   PiPluginResources,
   PiPluginSearchItem,
@@ -74,6 +76,18 @@ interface BusyOperation {
   kind: PiPluginOperationKind
   source?: string
 }
+
+/** 主进程推送的插件操作实时进度（started/output/completed/failed），成功失败提示由 perform 统一 toast */
+interface OperationProgress {
+  kind: PiPluginOperationKind
+  source?: string
+  status: PiPluginOperationEvent['status']
+  /** 累积的命令输出（只保留尾部，防止超长输出撑爆渲染） */
+  output: string
+}
+
+/** 输出缓冲上限（字节），超出后丢弃头部 */
+const OPERATION_OUTPUT_MAX = 4096
 
 interface PluginCardProps {
   plugin: PiPluginInfo
@@ -333,6 +347,9 @@ export default function PiPluginsPage(): React.JSX.Element {
   const [refreshing, setRefreshing] = useState(false)
   const [checkingUpdates, setCheckingUpdates] = useState(false)
   const [busy, setBusy] = useState<BusyOperation | null>(null)
+  /** 安装/更新/卸载的实时输出进度（此前这条通道整条链路无人订阅） */
+  const [operation, setOperation] = useState<OperationProgress | null>(null)
+  const operationTimerRef = useRef<number | undefined>(undefined)
   const [installOpen, setInstallOpen] = useState(false)
   const [installMode, setInstallMode] = useState<InstallMode>('search')
   const [installSource, setInstallSource] = useState('')
@@ -361,6 +378,33 @@ export default function PiPluginsPage(): React.JSX.Element {
       .catch((error: unknown) => setLoadError(errorMessage(error)))
       .finally(() => setLoading(false))
   }, [])
+
+  // 订阅主进程插件操作的实时输出；completed/failed 的成功失败提示由 perform 的 IPC 结果统一 toast
+  useEffect(
+    () =>
+      window.api.onPiPluginOperation((event) => {
+        setOperation((prev) => {
+          const sameOp = prev !== null && prev.kind === event.kind && prev.source === event.source
+          const output =
+            event.status === 'output'
+              ? `${sameOp ? prev.output : ''}${event.message}`.slice(-OPERATION_OUTPUT_MAX)
+              : sameOp
+                ? prev.output
+                : ''
+          return { kind: event.kind, source: event.source, status: event.status, output }
+        })
+      }),
+    []
+  )
+
+  // 操作结束后进度面板停留 4 秒再消失，让用户看得到最终输出
+  useEffect(() => {
+    if (operation && (operation.status === 'completed' || operation.status === 'failed')) {
+      window.clearTimeout(operationTimerRef.current)
+      operationTimerRef.current = window.setTimeout(() => setOperation(null), 4000)
+    }
+  }, [operation])
+  useEffect(() => () => window.clearTimeout(operationTimerRef.current), [])
 
   const updateCount =
     result?.plugins.filter((plugin) => plugin.updateState === 'available').length ?? 0
@@ -525,6 +569,36 @@ export default function PiPluginsPage(): React.JSX.Element {
           <span className="break-all">{warning}</span>
         </div>
       ))}
+
+      {operation && (
+        <div className="border-border/60 bg-card supports-[backdrop-filter]:bg-card/85 flex shrink-0 flex-col gap-2 rounded-xl border px-4 py-3">
+          <div className="flex items-center gap-2 text-sm">
+            {operation.status === 'completed' ? (
+              <CheckCircle2 className="size-4 text-emerald-600 dark:text-emerald-400" />
+            ) : operation.status === 'failed' ? (
+              <CircleAlert className="text-destructive size-4" />
+            ) : (
+              <Loader2 className="text-primary size-4 animate-spin" />
+            )}
+            <span className="font-medium">
+              {OPERATION_LABEL[operation.kind]}
+              {operation.source ? ` · ${operation.source}` : ''}
+            </span>
+            <span className="text-muted-foreground text-xs">
+              {operation.status === 'completed'
+                ? '已完成'
+                : operation.status === 'failed'
+                  ? '失败'
+                  : '执行中…'}
+            </span>
+          </div>
+          {operation.output && (
+            <pre className="bg-muted/50 text-muted-foreground max-h-32 overflow-y-auto rounded-lg px-3 py-2 font-mono text-[11px] leading-relaxed break-all whitespace-pre-wrap">
+              {operation.output}
+            </pre>
+          )}
+        </div>
+      )}
 
       <div className="border-border flex items-center gap-1 border-b">
         <button

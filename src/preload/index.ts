@@ -25,7 +25,7 @@ const api: PreloadApi = {
     ipcRenderer.invoke('config-fields:write', agentId, updates, deletes),
   pickConfigFilePath: () => ipcRenderer.invoke('config-fields:pick-file'),
   readAppConfig: () => ipcRenderer.invoke('app-config:read'),
-  writeAppConfig: (config) => ipcRenderer.invoke('app-config:write', config),
+  mergeAppConfig: (patch) => ipcRenderer.invoke('app-config:merge', patch),
   restoreAppConfigBackup: () => ipcRenderer.invoke('app-config:restore-backup'),
   resetInvalidAppConfig: () => ipcRenderer.invoke('app-config:reset-invalid'),
   showAppConfigInFolder: () => ipcRenderer.invoke('app-config:show-in-folder'),

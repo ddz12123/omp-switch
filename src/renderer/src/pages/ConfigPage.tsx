@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { FileCode, FolderOpen, Loader2, RefreshCw, RotateCcw, Save } from 'lucide-react'
 import { toast } from 'sonner'
 import type { ConfigFieldsResult } from '@shared/types'
@@ -6,6 +6,15 @@ import { errorMessage, useApp } from '../stores/app'
 import { Button } from '../components/ui/button'
 import ConfigGroupSection from '../components/config/ConfigGroupSection'
 import ConfigFileDialog from '../components/ConfigFileDialog'
+
+/** 值相等判断：数组逐项比较，避免「改了再改回原值」因引用不同仍被误判为有修改 */
+function sameValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (Array.isArray(a) && Array.isArray(b)) {
+    return a.length === b.length && a.every((item, index) => sameValue(item, b[index]))
+  }
+  return false
+}
 
 /** 全局配置可视化：schema 驱动表单 + 统一保存（只写变更字段，未知字段保留） */
 export default function ConfigPage(): React.JSX.Element {
@@ -15,21 +24,24 @@ export default function ConfigPage(): React.JSX.Element {
   const [draft, setDraft] = useState<Record<string, unknown> | null>(null)
   const [saving, setSaving] = useState(false)
   const [rawOpen, setRawOpen] = useState(false)
+  /** 请求序号：快速切换 Agent 时丢弃过期响应，防止把 A 的值写进 B */
+  const loadSeqRef = useRef(0)
 
-  const load = useCallback(
-    (): Promise<void> =>
-      window.api
-        .readConfigFields(agent)
-        .then((res) => {
-          setResult(res)
-          setDraft(null)
-        })
-        .catch((error) => {
-          toast.error(`读取配置失败：${errorMessage(error)}`)
-          return undefined
-        }),
-    [agent]
-  )
+  const load = useCallback((): Promise<void> => {
+    const seq = ++loadSeqRef.current
+    return window.api
+      .readConfigFields(agent)
+      .then((res) => {
+        if (seq !== loadSeqRef.current) return
+        setResult(res)
+        setDraft(null)
+      })
+      .catch((error) => {
+        if (seq !== loadSeqRef.current) return
+        toast.error(`读取配置失败：${errorMessage(error)}`)
+        return undefined
+      })
+  }, [agent])
 
   useEffect(() => {
     void load()
@@ -49,7 +61,7 @@ export default function ConfigPage(): React.JSX.Element {
     const deletes: string[] = []
     if (!result || !draft) return { updates, deletes }
     for (const [key, value] of Object.entries(draft)) {
-      if (result.values[key] === value) continue
+      if (sameValue(result.values[key], value)) continue
       if (value === undefined) deletes.push(key)
       else updates[key] = value
     }

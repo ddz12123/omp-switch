@@ -2,7 +2,7 @@ import { existsSync } from 'fs'
 import { homedir } from 'os'
 import { join } from 'path'
 import type { ProviderMap, RuleFileSpec, SwitchState } from '../../shared/types'
-import { readTextFile, writeTextFileSafe } from '../lib/fileio'
+import { readTextFile, withConfigLock, writeTextFileSafe } from '../lib/fileio'
 import { isPlainObject, type AgentAdapter } from './types'
 import { deleteByPath, getByPath, setByPath } from '../lib/paths'
 import { PI_CONFIG_SCHEMA } from './configSchema'
@@ -52,9 +52,11 @@ export class PiAdapter implements AgentAdapter {
   }
 
   async writeProviders(map: ProviderMap): Promise<void> {
-    const root = await this.readJson(this.providersPath)
-    root.providers = map
-    await writeTextFileSafe(this.providersPath, JSON.stringify(root, null, 2) + '\n')
+    await withConfigLock(async () => {
+      const root = await this.readJson(this.providersPath)
+      root.providers = map
+      await writeTextFileSafe(this.providersPath, JSON.stringify(root, null, 2) + '\n')
+    })
   }
 
   async readSwitchState(): Promise<SwitchState> {
@@ -68,17 +70,19 @@ export class PiAdapter implements AgentAdapter {
   }
 
   async writeSwitchState(state: SwitchState): Promise<void> {
-    const assignment = state.roles.default
-    if (!assignment) throw new Error('pi 需要 default 角色')
-    const settings = await this.readJson(this.switchPath)
-    settings.defaultProvider = assignment.provider
-    settings.defaultModel = assignment.model
-    if (assignment.effort) {
-      settings.defaultThinkingLevel = assignment.effort
-    } else {
-      delete settings.defaultThinkingLevel
-    }
-    await writeTextFileSafe(this.switchPath, JSON.stringify(settings, null, 2) + '\n')
+    await withConfigLock(async () => {
+      const assignment = state.roles.default
+      if (!assignment) throw new Error('pi 需要 default 角色')
+      const settings = await this.readJson(this.switchPath)
+      settings.defaultProvider = assignment.provider
+      settings.defaultModel = assignment.model
+      if (assignment.effort) {
+        settings.defaultThinkingLevel = assignment.effort
+      } else {
+        delete settings.defaultThinkingLevel
+      }
+      await writeTextFileSafe(this.switchPath, JSON.stringify(settings, null, 2) + '\n')
+    })
   }
 
   async readConfigValues(): Promise<Record<string, unknown>> {
@@ -91,13 +95,15 @@ export class PiAdapter implements AgentAdapter {
   }
 
   async writeConfigValues(updates: Record<string, unknown>, deletes: string[]): Promise<void> {
-    const settings = await this.readJson(this.switchPath)
-    for (const [key, value] of Object.entries(updates)) {
-      setByPath(settings, key, value)
-    }
-    for (const key of deletes) {
-      deleteByPath(settings, key)
-    }
-    await writeTextFileSafe(this.switchPath, JSON.stringify(settings, null, 2) + '\n')
+    await withConfigLock(async () => {
+      const settings = await this.readJson(this.switchPath)
+      for (const [key, value] of Object.entries(updates)) {
+        setByPath(settings, key, value)
+      }
+      for (const key of deletes) {
+        deleteByPath(settings, key)
+      }
+      await writeTextFileSafe(this.switchPath, JSON.stringify(settings, null, 2) + '\n')
+    })
   }
 }

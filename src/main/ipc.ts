@@ -28,6 +28,7 @@ import {
   changeConfigDir,
   getAppConfigPath,
   inspectAppConfig,
+  readAppConfig,
   resetInvalidAppConfig,
   restoreAppConfigBackup,
   writeAppConfig
@@ -61,7 +62,7 @@ import {
   resolveSessionRoots,
   resolveSessionWorkingDirectory
 } from './sessions'
-import { readTextFile, writeTextFileSafe } from './lib/fileio'
+import { readTextFile, withConfigLock, writeTextFileSafe } from './lib/fileio'
 import { getMainWindow } from './window'
 import { checkForUpdates, downloadUpdate, quitAndInstall } from './updater'
 import { assertTrustedIpcSender, isAllowedExternalUrl } from './lib/security'
@@ -159,7 +160,7 @@ export function registerIpc(refreshTray: () => void): void {
     const adapter = getAdapter(agentId)
     const spec = adapter.ruleFiles.find((f) => f.name === name)
     if (!spec) throw new Error(`未知规则文件: ${name}`)
-    await writeTextFileSafe(spec.path, content)
+    await withConfigLock(() => writeTextFileSafe(spec.path, content))
     refreshTray()
   })
 
@@ -225,11 +226,14 @@ export function registerIpc(refreshTray: () => void): void {
     const previous = getOmpProfile()
     if (name !== previous) setOmpProfile(name)
     try {
-      const current = await inspectAppConfig()
-      if (current.status === 'invalid') {
-        throw new Error('应用配置已损坏，请先到设置页恢复或重置后再切换 profile')
-      }
-      await writeAppConfig({ ...current.config, ompProfile: name })
+      // 读改写整体串行，避免与渲染层的偏好合并写互相覆盖
+      await withConfigLock(async () => {
+        const current = await inspectAppConfig()
+        if (current.status === 'invalid') {
+          throw new Error('应用配置已损坏，请先到设置页恢复或重置后再切换 profile')
+        }
+        await writeAppConfig({ ...current.config, ompProfile: name })
+      })
     } catch (error) {
       setOmpProfile(previous)
       throw error
@@ -255,7 +259,7 @@ export function registerIpc(refreshTray: () => void): void {
     async (_e, agentId: AgentId, kind: ConfigFileKind, content: string) => {
       const path = rawConfigPath(agentId, kind)
       assertSyntax(path, content)
-      await writeTextFileSafe(path, content)
+      await withConfigLock(() => writeTextFileSafe(path, content))
       refreshTray()
     }
   )
@@ -268,7 +272,24 @@ export function registerIpc(refreshTray: () => void): void {
 
   handle('app-config:read', () => inspectAppConfig())
 
-  handle('app-config:write', (_e, config: AppConfig) => writeAppConfig(config))
+  /**
+   * 渲染层偏好合并写：只接受渲染层拥有的键，与磁盘最新内容在写锁内浅合并后落盘。
+   * ompProfile 等主进程管理的键永远不会被渲染层快照覆盖（避免切 profile 后被回滚）。
+   */
+  handle('app-config:merge', async (_e, patch: unknown) => {
+    if (typeof patch !== 'object' || patch === null || Array.isArray(patch)) {
+      throw new Error('配置合并参数必须是对象')
+    }
+    const allowed = new Set(['theme', 'closeBehavior', 'websites', 'agents', 'skills', 'sessions'])
+    const merged = patch as Record<string, unknown>
+    for (const key of Object.keys(merged)) {
+      if (!allowed.has(key)) throw new Error(`不允许渲染层写入的配置键: ${key}`)
+    }
+    await withConfigLock(async () => {
+      const fresh = await readAppConfig()
+      await writeAppConfig({ ...fresh, ...(merged as Partial<AppConfig>) })
+    })
+  })
   handle('app-config:restore-backup', () => restoreAppConfigBackup())
   handle('app-config:reset-invalid', () => resetInvalidAppConfig())
 
@@ -364,7 +385,7 @@ export function registerIpc(refreshTray: () => void): void {
     await shell.openPath(dir)
   })
 
-  /** 弹目录选择框迁移技能存储位置，取消返回 null；新路径由渲染层写回 config */
+  /** 弹目录选择框迁移技能存储位置，取消返回 null；成功后主进程直接把新目录写入 config */
   handle('skills:change-dir', async (e) => {
     const win = BrowserWindow.fromWebContents(e.sender)
     const options = {
@@ -375,7 +396,14 @@ export function registerIpc(refreshTray: () => void): void {
       ? await dialog.showOpenDialog(win, options)
       : await dialog.showOpenDialog(options)
     if (result.canceled || result.filePaths.length === 0) return null
-    return migrateSkillsDir(result.filePaths[0])
+    const dir = await migrateSkillsDir(result.filePaths[0])
+    // 迁移完成后同步链接已指向新目录，配置写入必须在同一流程内完成，
+    // 失败要向上抛（渲染层提示），避免「磁盘已迁移、config 仍指旧目录」的永久不一致
+    await withConfigLock(async () => {
+      const fresh = await readAppConfig()
+      await writeAppConfig({ ...fresh, skills: { ...fresh.skills, dir } })
+    })
+    return dir
   })
 
   handle('mcp:list', () => listMcpServers())

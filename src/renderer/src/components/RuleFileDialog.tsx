@@ -175,7 +175,32 @@ export default function RuleFileDialog({
               aria-label="Markdown 预览"
             >
               <div className="prose prose-sm dark:prose-invert max-w-none">
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
+                {/* 外链交给主进程白名单打开；默认导航会被主进程拦截导致点击无反应 */}
+                <ReactMarkdown
+                  remarkPlugins={[remarkGfm]}
+                  components={{
+                    a: ({ href, children }) => {
+                      const external = typeof href === 'string' && /^https?:\/\//i.test(href)
+                      return (
+                        <a
+                          href={external ? href : undefined}
+                          target={external ? '_blank' : undefined}
+                          rel={external ? 'noreferrer' : undefined}
+                          onClick={(event) => {
+                            event.preventDefault()
+                            if (external && href) {
+                              void window.api.openExternal(href).catch(() => undefined)
+                            }
+                          }}
+                        >
+                          {children}
+                        </a>
+                      )
+                    }
+                  }}
+                >
+                  {text}
+                </ReactMarkdown>
               </div>
             </div>
           )}

@@ -51,3 +51,19 @@ export async function writeTextFileSafe(
     await rm(tmp, { force: true }).catch(() => undefined)
   }
 }
+
+/**
+ * 配置写入全局串行队列。所有「读 → 内存改 → 整体覆写」流程必须整体包在
+ * withConfigLock 里，否则托盘切换 / 渲染层保存 / MCP 事务并发时，
+ * 两个流程各自基于同一份旧内容互相覆盖，先写入的修改会静默丢失
+ * （writeTextFileSafe 只保证单次写入原子，不保证读改写原子）。
+ * 配置写入低频且毫秒级，全局串行没有性能损失，还免去多文件事务的死锁风险。
+ */
+let configQueue: Promise<unknown> = Promise.resolve()
+
+export function withConfigLock<T>(fn: () => Promise<T>): Promise<T> {
+  const task = configQueue.then(fn)
+  // 队尾吞掉前序异常，保证后续任务不因上一个失败而被跳过
+  configQueue = task.catch(() => undefined)
+  return task
+}
