@@ -80,16 +80,32 @@ export default function ConfigFieldInput({
   switch (field.type) {
     case 'boolean':
       return <Switch checked={value === true} disabled={disabled} onCheckedChange={onChange} />
-    case 'select':
+    case 'select': {
+      // valueMap 字段：按实际写入值反查显示项；值不在映射里（手工改过）时原样显示
+      const map = field.valueMap
+      let selected: string | null
+      if (map) {
+        const matched = Object.keys(map).find((label) => Object.is(map[label], value))
+        selected = matched ?? (value === undefined || value === null ? null : String(value))
+      } else {
+        selected = typeof value === 'string' ? value : null
+      }
       return (
         <Combobox
-          value={typeof value === 'string' ? value : null}
+          value={selected}
           options={field.options ?? []}
-          allowCustom={field.allowCustom}
+          allowCustom={field.allowCustom && !map}
           disabled={disabled}
-          onChange={(v) => onChange(v === null ? undefined : v)}
+          onChange={(v) => {
+            if (v === null) {
+              onChange(undefined)
+              return
+            }
+            onChange(map ? map[v] : v)
+          }}
         />
       )
+    }
     case 'number':
       return (
         <Input

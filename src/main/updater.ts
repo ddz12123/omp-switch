@@ -1,19 +1,21 @@
-import { app, type BrowserWindow } from 'electron'
+import { app } from 'electron'
 import { autoUpdater } from 'electron-updater'
 import type { UpdaterEvent } from '../shared/types'
+import { getMainWindow } from './window'
 
 /**
  * 应用自更新（electron-updater）接线。
+ * 本模块由 ipc.ts 在首次使用更新功能时动态加载：electron-updater 的依赖树
+ * 在启动时 require 会明显拖慢窗口创建，不需要进入启动关键路径。
  * - 只在打包环境真正检查更新；开发环境返回 dev 状态，避免 checkForUpdates 报错。
  * - autoDownload 关闭：发现新版本后由用户显式点击「下载更新」。
  * - 所有状态经 updater:event 通道推送给渲染层（见 shared/types 的 UpdaterEvent）。
  */
 
-let getWindow: (() => BrowserWindow | null) | null = null
 let wired = false
 
 function emit(event: UpdaterEvent): void {
-  getWindow?.()?.webContents.send('updater:event', event)
+  getMainWindow()?.webContents.send('updater:event', event)
 }
 
 function toMessage(err: unknown): string {
@@ -22,9 +24,8 @@ function toMessage(err: unknown): string {
   return String(err)
 }
 
-/** 注册 electron-updater 事件监听，转发到渲染层。传入取窗口的 getter（窗口可能后创建）。 */
-export function setupUpdater(windowGetter: () => BrowserWindow | null): void {
-  getWindow = windowGetter
+/** 事件监听只注册一次；任何更新操作前调用，保证状态事件不会漏接 */
+function ensureWired(): void {
   if (wired) return
   wired = true
 
@@ -49,6 +50,7 @@ export async function checkForUpdates(): Promise<void> {
     emit({ status: 'dev' })
     return
   }
+  ensureWired()
   try {
     await autoUpdater.checkForUpdates()
   } catch (err) {
@@ -62,6 +64,7 @@ export async function downloadUpdate(): Promise<void> {
     emit({ status: 'error', message: '开发模式不支持下载更新' })
     return
   }
+  ensureWired()
   try {
     await autoUpdater.downloadUpdate()
   } catch (err) {
@@ -71,5 +74,6 @@ export async function downloadUpdate(): Promise<void> {
 
 /** 退出并安装已下载完成的更新。 */
 export function quitAndInstall(): void {
+  ensureWired()
   autoUpdater.quitAndInstall()
 }

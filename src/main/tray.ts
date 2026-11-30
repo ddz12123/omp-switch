@@ -30,7 +30,7 @@ export function setupTray(options: TraySetupOptions): { refreshTray: () => void 
   const refreshTray = (): void => {
     void buildMenu(options).then((menu) => tray?.setContextMenu(menu))
   }
-  refreshTray()
+  // 首次菜单由调用方在窗口创建后再触发（见 main/index.ts），避免启动抢主线程
   return { refreshTray }
 }
 

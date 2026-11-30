@@ -22,9 +22,10 @@ files:
 asarUnpack:
   - resources/**
   # worker_threads 无法可靠从 asar 内加载，解包后按 app.asar.unpacked 路径启动；
-  # worker 与主进程共享的 chunk 也在 worker 侧按相对路径 require，一并解包
+  # worker 与主进程共享的 chunk 一并解包。其余按需加载的 chunk 必须留在 asar 内，
+  # 否则从 app.asar.unpacked 目录 require 不到 asar 里的 node_modules 依赖。
   - out/main/sessionWorker.js
-  - out/main/chunks/**
+  - out/main/chunks/sessionParse-*.js
 win:
   executableName: omp-switch
 nsis:

@@ -24,7 +24,6 @@ import {
 } from './agents'
 import { fetchRemoteModels } from './remoteModels'
 import { getCliVersions } from './cliVersion'
-import { exportConfigBackup, importConfigBackup } from './configBackup'
 import {
   changeConfigDir,
   getAppConfigPath,
@@ -34,51 +33,10 @@ import {
   restoreAppConfigBackup,
   writeAppConfig
 } from './appConfig'
-import {
-  deleteSkill,
-  fetchRepoSkills,
-  getSkillsDir,
-  installSkills,
-  checkSkillUpdates,
-  updateSkill,
-  listSkills,
-  migrateSkillsDir,
-  resyncSkills,
-  searchSkillsSh,
-  setSkillSync
-} from './skills'
-import {
-  deleteMcpServer,
-  getMcpStorePath,
-  listMcpServers,
-  saveMcpServer,
-  toggleMcpServer
-} from './mcp'
-import {
-  deleteSessions,
-  listSessions,
-  loadTranscript,
-  readSessionRaw,
-  resolveSafeSessionPath,
-  resolveSessionRoots,
-  resolveSessionWorkingDirectory
-} from './sessions'
 import { readTextFile, withConfigLock, writeTextFileSafe } from './lib/fileio'
 import { getMainWindow } from './window'
-import { checkForUpdates, downloadUpdate, quitAndInstall } from './updater'
 import { assertTrustedIpcSender, isAllowedExternalUrl } from './lib/security'
-import {
-  getPiLocalExtensionPath,
-  getPiPluginPath,
-  installPiPlugin,
-  listPiPlugins,
-  removePiPlugin,
-  searchPiPlugins,
-  setPiPluginEnabled,
-  updateAllPiPlugins,
-  updatePiPlugin,
-  type PiPluginEventSink
-} from './piPlugins'
+import type { PiPluginEventSink } from './piPlugins'
 
 type InvokeHandler = Parameters<typeof ipcMain.handle>[1]
 
@@ -93,6 +51,20 @@ function piPluginEventSink(event: IpcMainInvokeEvent): PiPluginEventSink {
   return (payload) => {
     if (!event.sender.isDestroyed()) event.sender.send('pi-plugins:operation', payload)
   }
+}
+
+/**
+ * 页面级主进程模块按需加载：这些模块及其依赖（electron-updater、adm-zip、
+ * cross-spawn、session worker 等）只在对应功能真正使用时才 require，
+ * 避免全部压在启动关键路径上拖慢主窗口创建。
+ */
+const lazy = {
+  skills: () => import('./skills'),
+  mcp: () => import('./mcp'),
+  sessions: () => import('./sessions'),
+  piPlugins: () => import('./piPlugins'),
+  configBackup: () => import('./configBackup'),
+  updater: () => import('./updater')
 }
 
 async function revealPath(path: string): Promise<void> {
@@ -310,6 +282,7 @@ export function registerIpc(refreshTray: () => void): void {
       ? await dialog.showSaveDialog(win, options)
       : await dialog.showSaveDialog(options)
     if (result.canceled || !result.filePath) return null
+    const { exportConfigBackup } = await lazy.configBackup()
     return exportConfigBackup(result.filePath)
   })
 
@@ -325,6 +298,7 @@ export function registerIpc(refreshTray: () => void): void {
       ? await dialog.showOpenDialog(win, options)
       : await dialog.showOpenDialog(options)
     if (result.canceled || result.filePaths.length === 0) return null
+    const { importConfigBackup } = await lazy.configBackup()
     return importConfigBackup(result.filePaths[0])
   })
 
@@ -342,20 +316,39 @@ export function registerIpc(refreshTray: () => void): void {
     return changeConfigDir(result.filePaths[0])
   })
 
-  handle('pi-plugins:list', (_e, checkUpdates?: boolean) => listPiPlugins(checkUpdates === true))
+  handle('pi-plugins:list', async (_e, checkUpdates?: boolean) => {
+    const { listPiPlugins } = await lazy.piPlugins()
+    return listPiPlugins(checkUpdates === true)
+  })
 
-  handle('pi-plugins:search', (_e, query: string) => searchPiPlugins(query))
+  handle('pi-plugins:search', async (_e, query: string) => {
+    const { searchPiPlugins } = await lazy.piPlugins()
+    return searchPiPlugins(query)
+  })
 
-  handle('pi-plugins:install', (e, source: string) => installPiPlugin(source, piPluginEventSink(e)))
+  handle('pi-plugins:install', async (e, source: string) => {
+    const { installPiPlugin } = await lazy.piPlugins()
+    return installPiPlugin(source, piPluginEventSink(e))
+  })
 
-  handle('pi-plugins:update', (e, source: string) => updatePiPlugin(source, piPluginEventSink(e)))
+  handle('pi-plugins:update', async (e, source: string) => {
+    const { updatePiPlugin } = await lazy.piPlugins()
+    return updatePiPlugin(source, piPluginEventSink(e))
+  })
 
-  handle('pi-plugins:update-all', (e) => updateAllPiPlugins(piPluginEventSink(e)))
+  handle('pi-plugins:update-all', async (e) => {
+    const { updateAllPiPlugins } = await lazy.piPlugins()
+    return updateAllPiPlugins(piPluginEventSink(e))
+  })
 
-  handle('pi-plugins:remove', (e, source: string) => removePiPlugin(source, piPluginEventSink(e)))
+  handle('pi-plugins:remove', async (e, source: string) => {
+    const { removePiPlugin } = await lazy.piPlugins()
+    return removePiPlugin(source, piPluginEventSink(e))
+  })
 
-  handle('pi-plugins:set-enabled', (e, source: string, enabled: boolean) => {
+  handle('pi-plugins:set-enabled', async (e, source: string, enabled: boolean) => {
     if (typeof enabled !== 'boolean') throw new Error('enabled 必须是布尔值')
+    const { setPiPluginEnabled } = await lazy.piPlugins()
     return setPiPluginEnabled(source, enabled, piPluginEventSink(e))
   })
 
@@ -372,10 +365,12 @@ export function registerIpc(refreshTray: () => void): void {
   })
 
   handle('pi-plugins:show-in-folder', async (_e, source: string) => {
+    const { getPiPluginPath } = await lazy.piPlugins()
     await revealPath(await getPiPluginPath(source))
   })
 
   handle('pi-plugins:show-local-in-folder', async (_e, path: string) => {
+    const { getPiLocalExtensionPath } = await lazy.piPlugins()
     await revealPath(await getPiLocalExtensionPath(path))
   })
 
@@ -386,31 +381,53 @@ export function registerIpc(refreshTray: () => void): void {
     else await shell.openPath(dirname(path))
   })
 
-  handle('skills:list', () => listSkills())
+  handle('skills:list', async () => {
+    const { listSkills } = await lazy.skills()
+    return listSkills()
+  })
 
-  handle('skills:sync', (_e, dir: string, agentId: AgentId, enabled: boolean) =>
-    setSkillSync(dir, agentId, enabled)
-  )
+  handle('skills:sync', async (_e, dir: string, agentId: AgentId, enabled: boolean) => {
+    const { setSkillSync } = await lazy.skills()
+    return setSkillSync(dir, agentId, enabled)
+  })
 
-  handle('skills:delete', (_e, dir: string) => deleteSkill(dir))
+  handle('skills:delete', async (_e, dir: string) => {
+    const { deleteSkill } = await lazy.skills()
+    return deleteSkill(dir)
+  })
 
-  handle('skills:repo-skills', (_e, input: string, branch?: string) =>
-    fetchRepoSkills(input, branch)
-  )
+  handle('skills:repo-skills', async (_e, input: string, branch?: string) => {
+    const { fetchRepoSkills } = await lazy.skills()
+    return fetchRepoSkills(input, branch)
+  })
 
-  handle('skills:install', (_e, repo: string, branch: string, paths: string[]) =>
-    installSkills(repo, branch, paths)
-  )
+  handle('skills:install', async (_e, repo: string, branch: string, paths: string[]) => {
+    const { installSkills } = await lazy.skills()
+    return installSkills(repo, branch, paths)
+  })
 
-  handle('skills:check-updates', () => checkSkillUpdates())
+  handle('skills:check-updates', async () => {
+    const { checkSkillUpdates } = await lazy.skills()
+    return checkSkillUpdates()
+  })
 
-  handle('skills:update', (_e, dir: string) => updateSkill(dir))
+  handle('skills:update', async (_e, dir: string) => {
+    const { updateSkill } = await lazy.skills()
+    return updateSkill(dir)
+  })
 
-  handle('skills:search-sh', (_e, query: string) => searchSkillsSh(query))
+  handle('skills:search-sh', async (_e, query: string) => {
+    const { searchSkillsSh } = await lazy.skills()
+    return searchSkillsSh(query)
+  })
 
-  handle('skills:resync', (_e, mode: SkillSyncMode) => resyncSkills(mode))
+  handle('skills:resync', async (_e, mode: SkillSyncMode) => {
+    const { resyncSkills } = await lazy.skills()
+    return resyncSkills(mode)
+  })
 
   handle('skills:show-in-folder', async () => {
+    const { getSkillsDir } = await lazy.skills()
     const dir = await getSkillsDir()
     await mkdir(dir, { recursive: true })
     await shell.openPath(dir)
@@ -427,6 +444,7 @@ export function registerIpc(refreshTray: () => void): void {
       ? await dialog.showOpenDialog(win, options)
       : await dialog.showOpenDialog(options)
     if (result.canceled || result.filePaths.length === 0) return null
+    const { migrateSkillsDir } = await lazy.skills()
     const dir = await migrateSkillsDir(result.filePaths[0])
     // 迁移完成后同步链接已指向新目录，配置写入必须在同一流程内完成，
     // 失败要向上抛（渲染层提示），避免「磁盘已迁移、config 仍指旧目录」的永久不一致
@@ -437,44 +455,75 @@ export function registerIpc(refreshTray: () => void): void {
     return dir
   })
 
-  handle('mcp:list', () => listMcpServers())
+  handle('mcp:list', async () => {
+    const { listMcpServers } = await lazy.mcp()
+    return listMcpServers()
+  })
 
-  handle('mcp:store-path', () => getMcpStorePath())
+  handle('mcp:store-path', async () => {
+    const { getMcpStorePath } = await lazy.mcp()
+    return getMcpStorePath()
+  })
 
   /** 在资源管理器中显示中央库文件；文件尚不存在则打开其所在目录 */
   handle('mcp:show-in-folder', async () => {
+    const { getMcpStorePath } = await lazy.mcp()
     const path = await getMcpStorePath()
     await mkdir(dirname(path), { recursive: true })
     if (existsSync(path)) shell.showItemInFolder(path)
     else await shell.openPath(dirname(path))
   })
 
-  handle('mcp:save', (_e, request: McpSaveRequest) => saveMcpServer(request))
+  handle('mcp:save', async (_e, request: McpSaveRequest) => {
+    const { saveMcpServer } = await lazy.mcp()
+    return saveMcpServer(request)
+  })
 
-  handle('mcp:delete', (_e, name: string) => deleteMcpServer(name))
+  handle('mcp:delete', async (_e, name: string) => {
+    const { deleteMcpServer } = await lazy.mcp()
+    return deleteMcpServer(name)
+  })
 
-  handle('mcp:toggle', (_e, name: string, agentId: AgentId, enabled: boolean) =>
-    toggleMcpServer(name, agentId, enabled)
-  )
+  handle('mcp:toggle', async (_e, name: string, agentId: AgentId, enabled: boolean) => {
+    const { toggleMcpServer } = await lazy.mcp()
+    return toggleMcpServer(name, agentId, enabled)
+  })
 
-  handle('sessions:roots', () => resolveSessionRoots())
+  handle('sessions:roots', async () => {
+    const { resolveSessionRoots } = await lazy.sessions()
+    return resolveSessionRoots()
+  })
 
-  handle('sessions:list', () => listSessions())
+  handle('sessions:list', async () => {
+    const { listSessions } = await lazy.sessions()
+    return listSessions()
+  })
 
-  handle('sessions:read-raw', (_e, filePath: string) => readSessionRaw(filePath))
+  handle('sessions:read-raw', async (_e, filePath: string) => {
+    const { readSessionRaw } = await lazy.sessions()
+    return readSessionRaw(filePath)
+  })
 
   /** 按需加载结构化全文（只有选中会话时才读整文件） */
-  handle('sessions:transcript', (_e, filePath: string) => loadTranscript(filePath))
+  handle('sessions:transcript', async (_e, filePath: string) => {
+    const { loadTranscript } = await lazy.sessions()
+    return loadTranscript(filePath)
+  })
 
-  handle('sessions:delete', (_e, filePaths: string[]) => deleteSessions(filePaths))
+  handle('sessions:delete', async (_e, filePaths: string[]) => {
+    const { deleteSessions } = await lazy.sessions()
+    return deleteSessions(filePaths)
+  })
 
   /** 在资源管理器中定位会话文件（路径经安全校验，须落在某个会话根内） */
   handle('sessions:show-in-folder', async (_e, filePath: string) => {
+    const { resolveSafeSessionPath } = await lazy.sessions()
     shell.showItemInFolder(await resolveSafeSessionPath(filePath))
   })
 
   /** Open the cwd read from the validated session file; never trust a renderer-provided cwd. */
   handle('sessions:open-working-directory', async (_e, filePath: string) => {
+    const { resolveSessionWorkingDirectory } = await lazy.sessions()
     const error = await shell.openPath(await resolveSessionWorkingDirectory(filePath))
     if (error) throw new Error(`Failed to open session working directory: ${error}`)
   })
@@ -495,7 +544,16 @@ export function registerIpc(refreshTray: () => void): void {
 
   // ── 应用自更新 ──────────────────────────────────────────────
   handle('app:version', () => app.getVersion())
-  handle('updater:check', () => checkForUpdates())
-  handle('updater:download', () => downloadUpdate())
-  handle('updater:quit-install', () => quitAndInstall())
+  handle('updater:check', async () => {
+    const { checkForUpdates } = await lazy.updater()
+    return checkForUpdates()
+  })
+  handle('updater:download', async () => {
+    const { downloadUpdate } = await lazy.updater()
+    return downloadUpdate()
+  })
+  handle('updater:quit-install', async () => {
+    const { quitAndInstall } = await lazy.updater()
+    return quitAndInstall()
+  })
 }

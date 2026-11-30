@@ -14,20 +14,17 @@ import {
  * key 支持点路径，写回时只改对应路径，未知字段原样保留。
  *
  * 字段清单对照版本（升级 CLI 时手工核对）：
- * - pi：@earendil-works/pi-coding-agent 1.5.0，61 个顶层键（含 $schema，即 60 个配置键；
- *   1.5.0 新增 extensionChangelogVersions / selfUpdateCommand，queueMode 已标记
- *   deprecated 迁移至 steeringMode，均不收），
+ * - pi：@earendil-works/pi-coding-agent 1.7.0，98 个叶子配置键（含 $schema），
  *   权威来源 https://pi.dev/schemas/settings.schema.json（与 npm 包内 schemas/ 逐字节一致）
- * - omp：@oh-my-pi/pi-coding-agent 18.18.2，权威清单 604 键（18.18.2 `omp config list --json`）；
+ * - omp：@oh-my-pi/pi-coding-agent 19.3.0，权威清单 659 键（`omp config list --json`）；
  *   该命令只给 type 不给枚举取值，选项要对照 dist/cli.js 里
- *   `id:"xxx",type:"enum",values:[...]` 的定义（18.18.2 edit.mode 新增 none 取值）
+ *   `id:"xxx",type:"enum",values:[...]` 的定义
  *
  * 收录原则：只收「改完能立刻感知」的高频项。内部阈值、细粒度调参、排查用开关
  * （retry.provider 下的超时/重试、compaction 的空闲与回合中压缩阈值、
  * tools.artifactSpillThreshold、topK/minP/presencePenalty 等采样参数）
  * 一律不进表单，走「原始编辑」，否则一页列不完。
- * 值类型为「X | auto」混合的字段（pi fullscreenWheelScrollLines、terminal.hyperlinks）
- * 同样不收，避免写出非法类型值。
+ * 值类型为「X | auto」混合的字段用 select + valueMap 表达（显示可读文案，落盘写回真实类型）。
  */
 
 /** pi 内置主题（theme 目录下的 dark/light + system 伪主题） */
@@ -179,9 +176,11 @@ export const PI_CONFIG_SCHEMA: ConfigFieldGroup[] = [
       },
       {
         key: 'quietStartup',
-        type: 'boolean',
+        type: 'select',
         label: '安静启动',
-        desc: '启动时不显示版本检查等横幅（官方还支持字符串 header = 仅保留头部，需用原始编辑）'
+        desc: '正常输出完整启动信息；仅保留头部 隐藏其余横幅；完全静默 不显示任何启动输出',
+        options: ['正常输出', '仅保留头部', '完全静默'],
+        valueMap: { 正常输出: false, 仅保留头部: 'header', 完全静默: true }
       }
     ]
   },
@@ -198,12 +197,6 @@ export const PI_CONFIG_SCHEMA: ConfigFieldGroup[] = [
         placeholder: 'provider/model, provider/*'
       },
       HIDE_THINKING_BLOCK_FIELD,
-      {
-        key: 'showCacheMissNotices',
-        type: 'boolean',
-        label: '缓存提示',
-        desc: '提示缓存未命中、缓存预热、压缩与供应商恢复'
-      },
       {
         key: 'cacheWarming',
         type: 'select',
@@ -270,6 +263,91 @@ export const PI_CONFIG_SCHEMA: ConfigFieldGroup[] = [
         label: 'Mermaid 渲染',
         desc: 'off 不渲染；final 只渲染完成的消息；streaming 边输出边渲染',
         options: ['off', 'final', 'streaming']
+      },
+      {
+        key: 'images.autoResize',
+        type: 'boolean',
+        label: '图片自动缩放',
+        desc: '发送前把大图缩到 2000×2000 以内，提升模型兼容性'
+      },
+      {
+        key: 'terminal.showTerminalProgress',
+        type: 'boolean',
+        label: '终端进度指示',
+        desc: '通过 OSC 9;4 在终端标签页/任务栏显示进度'
+      },
+      {
+        key: 'terminal.clearOnShrink',
+        type: 'boolean',
+        label: '缩短时清理空行',
+        desc: '内容变短时清掉终端里残留的空行'
+      },
+      {
+        key: 'terminal.hyperlinks',
+        type: 'select',
+        label: '可点击链接',
+        desc: 'auto 按终端能力自动检测；on 始终生成 OSC 8 链接；off 不生成',
+        options: ['auto', 'on', 'off'],
+        valueMap: { auto: 'auto', on: true, off: false }
+      },
+      {
+        key: 'terminal.images',
+        type: 'select',
+        label: '图片协议',
+        desc: 'auto 自动检测；kitty / iterm2 指定协议；off 不内联图片',
+        options: ['auto', 'kitty', 'iterm2', 'off'],
+        valueMap: { auto: 'auto', kitty: 'kitty', iterm2: 'iterm2', off: false }
+      },
+      {
+        key: 'terminal.trueColor',
+        type: 'select',
+        label: '真彩色',
+        desc: 'auto 自动检测；on 强制启用；off 关闭',
+        options: ['auto', 'on', 'off'],
+        valueMap: { auto: 'auto', on: true, off: false }
+      },
+      {
+        key: 'fullscreenScrollbar',
+        type: 'select',
+        label: '全屏滚动条',
+        desc: '仅全屏模式生效；auto 有溢出时显示',
+        options: ['auto', 'always', 'hidden']
+      },
+      {
+        key: 'fullscreenExitOutput',
+        type: 'select',
+        label: '退出全屏输出',
+        desc: '退出全屏时回写完整对话，或只显示恢复提示',
+        options: ['transcript', 'resume-hint']
+      },
+      {
+        key: 'fullscreenWheelScrollLines',
+        type: 'select',
+        label: '全屏滚轮行数',
+        desc: '每次滚轮滚动的行数；auto 跟随终端，官方数值会限制在 1 - 100',
+        options: ['auto', '1', '2', '3', '5', '10'],
+        valueMap: { auto: 'auto', '1': 1, '2': 2, '3': 3, '5': 5, '10': 10 }
+      },
+      {
+        key: 'editorPaddingX',
+        type: 'number',
+        label: '输入框左右留白',
+        desc: '输入编辑器的水平内边距，默认 0'
+      },
+      {
+        key: 'outputPad',
+        type: 'select',
+        label: '对话区留白',
+        desc: '对话内容的水平留白档位，默认 1',
+        options: ['0', '1'],
+        valueMap: { '0': 0, '1': 1 }
+      },
+      {
+        key: 'markdown.codeBlockIndent',
+        type: 'string',
+        label: '代码块缩进',
+        desc: '代码块渲染时的缩进字符串，默认两个空格',
+        placeholder: '  '
       }
     ]
   },
@@ -298,7 +376,14 @@ export const PI_CONFIG_SCHEMA: ConfigFieldGroup[] = [
         desc: '不做摘要直接保留的近期 token，默认 20000',
         enabledWhen: 'compaction.enabled'
       },
-      { key: 'branchSummary.skipPrompt', type: 'boolean', label: '分支摘要免询问' }
+      { key: 'branchSummary.skipPrompt', type: 'boolean', label: '分支摘要免询问' },
+      {
+        key: 'sessionShareDestination',
+        type: 'select',
+        label: '/share 分享目的地',
+        desc: 'auto 已登录 Radius 用 Radius，否则建 GitHub gist',
+        options: ['auto', 'gist', 'radius']
+      }
     ]
   },
   {
@@ -326,6 +411,34 @@ export const PI_CONFIG_SCHEMA: ConfigFieldGroup[] = [
         label: '最大重试次数',
         desc: '默认 3',
         enabledWhen: 'retry.enabled'
+      },
+      {
+        key: 'httpIdleTimeoutMs',
+        type: 'select',
+        label: 'HTTP 空闲超时',
+        desc: '请求头/响应体空闲多久算超时；disabled 关闭看门狗',
+        options: ['disabled', '30 秒', '1 分钟', '2 分钟', '5 分钟'],
+        valueMap: {
+          disabled: 'disabled',
+          '30 秒': 30000,
+          '1 分钟': 60000,
+          '2 分钟': 120000,
+          '5 分钟': 300000
+        }
+      },
+      {
+        key: 'websocketConnectTimeoutMs',
+        type: 'select',
+        label: 'WebSocket 连接超时',
+        desc: '握手超时；disabled 关闭看门狗',
+        options: ['disabled', '5 秒', '10 秒', '30 秒', '60 秒'],
+        valueMap: {
+          disabled: 'disabled',
+          '5 秒': 5000,
+          '10 秒': 10000,
+          '30 秒': 30000,
+          '60 秒': 60000
+        }
       }
     ]
   },
@@ -348,7 +461,14 @@ export const PI_CONFIG_SCHEMA: ConfigFieldGroup[] = [
         desc: 'on：脚本可调用已声明工具；only：工具只通过 codemode 暴露',
         options: ['on', 'only']
       },
-      { key: 'enableSkillCommands', type: 'boolean', label: '技能注册为命令', desc: '/skill:name' }
+      { key: 'enableSkillCommands', type: 'boolean', label: '技能注册为命令', desc: '/skill:name' },
+      {
+        key: 'shellCommandPrefix',
+        type: 'string',
+        label: 'Shell 命令前缀',
+        desc: '每条 bash 命令前统一加的前缀（如启用 shell 别名）',
+        placeholder: 'source ~/.bashrc && '
+      }
     ]
   },
   {
@@ -356,13 +476,44 @@ export const PI_CONFIG_SCHEMA: ConfigFieldGroup[] = [
     label: '更新与隐私',
     fields: [
       { key: 'collapseChangelog', type: 'boolean', label: '精简更新日志' },
-      {
-        key: 'enableInstallTelemetry',
-        type: 'boolean',
-        label: '安装/更新遥测',
-        desc: '匿名安装统计与供应商归属头部，不影响更新检查'
-      },
       { key: 'enableAnalytics', type: 'boolean', label: '分析数据共享' }
+    ]
+  },
+  {
+    id: 'notices',
+    label: '提示与通知',
+    desc: '缓存与压缩相关的花费提示（旧 showCacheMissNotices 已废弃，拆分为 notices.*）',
+    fields: [
+      {
+        key: 'notices.cacheMisses',
+        type: 'boolean',
+        label: '缓存未命中提示',
+        desc: '响应重新计费了大段提示词缓存时提示'
+      },
+      {
+        key: 'notices.cacheWarming',
+        type: 'boolean',
+        label: '缓存预热花费',
+        desc: '显示缓存预热请求的花费'
+      },
+      {
+        key: 'notices.compactionCosts',
+        type: 'boolean',
+        label: '压缩花费提示',
+        desc: '显示压缩与分支摘要的花费'
+      },
+      {
+        key: 'notices.reasoningDrops',
+        type: 'boolean',
+        label: '推理被丢弃提示',
+        desc: '供应商从请求中丢弃 reasoning 项时提示'
+      },
+      {
+        key: 'warnings.anthropicExtraUsage',
+        type: 'boolean',
+        label: 'Anthropic 额外用量警告',
+        desc: '默认开启，Anthropic 产生额外用量时警告'
+      }
     ]
   }
 ]
@@ -417,10 +568,11 @@ export const OMP_CONFIG_SCHEMA: ConfigFieldGroup[] = [
         desc: 'TUI 显示分支/状态/PR 并监听仓库变化'
       },
       {
-        key: 'display.hideToolActivity',
-        type: 'boolean',
-        label: '隐藏工具调用',
-        desc: '对话记录里不显示模型发起的工具调用与结果'
+        key: 'display.toolActivity',
+        type: 'select',
+        label: '工具调用展示',
+        desc: 'detailed 完整工具卡片；concise 每次调用一行；hidden 不在对话记录显示',
+        options: ['detailed', 'concise', 'hidden']
       },
       {
         key: 'display.smoothStreaming',
@@ -446,7 +598,53 @@ export const OMP_CONFIG_SCHEMA: ConfigFieldGroup[] = [
         label: 'SVG 内联图',
         desc: '邀请模型画 SVG 图，支持的终端内联显示'
       },
-      { key: 'terminal.showImages', type: 'boolean', label: '显示行内图片' }
+      { key: 'terminal.showImages', type: 'boolean', label: '显示行内图片' },
+      {
+        key: 'tui.screen',
+        type: 'select',
+        label: '界面模式',
+        desc: 'inline 保持终端滚动回看；fullscreen 使用备用屏幕、输入框固定在底部',
+        options: ['inline', 'fullscreen']
+      },
+      {
+        key: 'tui.copyOnSelect',
+        type: 'boolean',
+        label: '选中即复制',
+        desc: '全屏模式下松开鼠标即复制选中的文本'
+      },
+      {
+        key: 'tui.motion',
+        type: 'select',
+        label: '动效等级',
+        desc: '统一控制 spinner、shimmer 与装饰性闪烁；不影响流式文字',
+        options: ['full', 'reduced', 'none']
+      },
+      {
+        key: 'tui.maxFps',
+        type: 'number',
+        label: '重绘帧率上限',
+        desc: 'TUI 每秒最多重绘次数，默认 30',
+        placeholder: '30'
+      },
+      {
+        key: 'display.shimmer',
+        type: 'select',
+        label: '加载动画样式',
+        desc: '工作/加载提示的 shimmer 样式',
+        options: ['classic', 'kitt', 'disabled']
+      },
+      {
+        key: 'terminal.showProgress',
+        type: 'boolean',
+        label: '终端进度指示',
+        desc: 'Agent 运行或上下文维护时通过 OSC 9;4 发送进度'
+      },
+      {
+        key: 'images.autoResize',
+        type: 'boolean',
+        label: '图片自动缩放',
+        desc: '发送前把大图缩到 2000×2000 以内'
+      }
     ]
   },
   {
@@ -563,6 +761,32 @@ export const OMP_CONFIG_SCHEMA: ConfigFieldGroup[] = [
         desc: '输入框为空时双击 Escape 的行为',
         options: ['rewind', 'tree', 'none']
       },
+      {
+        key: 'interruptMode',
+        type: 'select',
+        label: '插话打断方式',
+        desc: 'immediate 立即打断正在执行的工具；wait 等当前工具跑完',
+        options: ['immediate', 'wait']
+      },
+      {
+        key: 'input.bareExitOnEmptySession',
+        type: 'boolean',
+        label: '空会话直接退出',
+        desc: '首条消息前输入 exit / quit / q 直接退出而不是发给模型'
+      },
+      {
+        key: 'input.bareSlashCommands',
+        type: 'boolean',
+        label: '免斜杠执行命令',
+        desc: '输入命令名而不带 /（如 model、compact）也执行对应命令'
+      },
+      {
+        key: 'ask.timeout',
+        type: 'number',
+        label: 'ask 自动提交超时',
+        desc: 'ask 表单等待多少秒后按预选答案自动提交，0 关闭',
+        placeholder: '0'
+      },
       TREE_FILTER_MODE_FIELD,
       AUTOCOMPLETE_MAX_VISIBLE_FIELD,
       { key: 'tui.vimMode', type: 'boolean', label: 'Vim 编辑模式' },
@@ -580,7 +804,14 @@ export const OMP_CONFIG_SCHEMA: ConfigFieldGroup[] = [
         desc: '启动时恢复当前目录最近会话'
       },
       { key: 'startup.quiet', type: 'boolean', label: '安静启动' },
-      { key: 'startup.checkUpdate', type: 'boolean', label: '启动检查更新' }
+      { key: 'startup.checkUpdate', type: 'boolean', label: '启动检查更新' },
+      {
+        key: 'startup.changelogMode',
+        type: 'select',
+        label: '启动更新日志',
+        desc: 'summary 摘要；expanded 展开全文；hidden 不显示',
+        options: ['summary', 'expanded', 'hidden']
+      }
     ]
   },
   {
@@ -650,6 +881,13 @@ export const OMP_CONFIG_SCHEMA: ConfigFieldGroup[] = [
         type: 'boolean',
         label: '等待用量重置',
         desc: '供应商报告限额耗尽且给出重置时间时，等待到重置再重试（5 小时/周窗口）'
+      },
+      {
+        key: 'retry.fallbackOn',
+        type: 'select',
+        label: '回退触发条件',
+        desc: '哪些失败请求允许切到 fallbackChains 里的模型',
+        options: ['any', 'usage-limit', 'except-usage-limit']
       }
     ]
   },
@@ -673,6 +911,18 @@ export const OMP_CONFIG_SCHEMA: ConfigFieldGroup[] = [
         type: 'boolean',
         label: '加载项目级 MCP 配置',
         desc: '读取项目根目录 .mcp.json / mcp.json'
+      },
+      {
+        key: 'mcp.shared',
+        type: 'boolean',
+        label: 'MCP 多实例共享',
+        desc: '通过守护进程让多个 omp 实例共用一个 MCP 服务与工具目录'
+      },
+      {
+        key: 'tools.intentTracing',
+        type: 'boolean',
+        label: '工具调用意图说明',
+        desc: '执行工具前先让模型说明调用意图（交互式 TUI 默认开启）'
       }
     ]
   },
@@ -717,12 +967,25 @@ export const OMP_CONFIG_SCHEMA: ConfigFieldGroup[] = [
         key: 'edit.mode',
         type: 'select',
         label: '编辑模式',
-        desc: '编辑工具的实现变体，默认 hashline；none 移除 edit 工具、保留 bash',
-        options: ['hashline', 'apply_patch', 'patch', 'replace', 'sloppy', 'none']
+        desc: '编辑工具的实现变体，默认 hashline；magic 用快模型把描述式修改转成补丁；none 移除 edit 工具、保留 bash',
+        options: ['hashline', 'apply_patch', 'patch', 'replace', 'sloppy', 'magic', 'none']
       },
       { key: 'edit.fuzzyMatch', type: 'boolean', label: '模糊匹配', desc: '容忍空白差异' },
       { key: 'lsp.diagnosticsOnEdit', type: 'boolean', label: '编辑后返回诊断' },
-      { key: 'lsp.formatOnWrite', type: 'boolean', label: '写入后格式化' }
+      { key: 'lsp.formatOnWrite', type: 'boolean', label: '写入后格式化' },
+      {
+        key: 'read.defaultLimit',
+        type: 'number',
+        label: 'read 默认行数',
+        desc: '模型调用 read 未指定行数时返回的行数，默认 300',
+        placeholder: '300'
+      },
+      {
+        key: 'read.renderMarkdown',
+        type: 'boolean',
+        label: 'read 结果渲染 Markdown',
+        desc: 'Markdown 文件读取结果按格式化预览展示而不是原始源码'
+      }
     ]
   },
   {
@@ -786,7 +1049,20 @@ export const OMP_CONFIG_SCHEMA: ConfigFieldGroup[] = [
     label: '任务与技能',
     fields: [
       { key: 'plan.enabled', type: 'boolean', label: '计划模式' },
+      {
+        key: 'plan.defaultOnStartup',
+        type: 'boolean',
+        label: '启动即进入计划模式',
+        desc: '每个新会话默认先做只读探索与计划'
+      },
       { key: 'goal.enabled', type: 'boolean', label: '目标模式' },
+      {
+        key: 'task.maxConcurrency',
+        type: 'number',
+        label: '子代理并发上限',
+        desc: '同时运行的子代理数量，默认 32',
+        placeholder: '32'
+      },
       {
         key: 'skills.enableSkillCommands',
         type: 'boolean',
@@ -819,6 +1095,12 @@ export const OMP_CONFIG_SCHEMA: ConfigFieldGroup[] = [
         type: 'boolean',
         label: '脱敏密钥',
         desc: '发送前混淆已配置的密钥'
+      },
+      {
+        key: 'security.enabled',
+        type: 'boolean',
+        label: '安全扫描',
+        desc: '启用 OMP 原生安全扫描规划、执行与只读 security:// 资源'
       },
       {
         key: 'disabledProviders',

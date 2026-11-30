@@ -144,6 +144,12 @@ export interface ConfigFieldDef {
   desc?: string
   /** select 类型可选项 */
   options?: string[]
+  /**
+   * select 显示项 → 实际写入值。用于官方类型为「boolean | "auto"」这类混合类型的字段：
+   * 下拉里显示可读文案，落盘时写回布尔/数字/字符串的真实类型。
+   * 未配置时，选中项按字符串写入。
+   */
+  valueMap?: Record<string, unknown>
   /** select 类型是否允许输入 options 之外的自定义值 */
   allowCustom?: boolean
   /** 空值时占位提示 */

@@ -5,7 +5,6 @@ import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
 import { registerIpc } from './ipc'
 import { setupTray } from './tray'
-import { setupUpdater } from './updater'
 import { getMainWindow, setMainWindow } from './window'
 import { inspectAppConfig } from './appConfig'
 import { setOmpProfile } from './agents'
@@ -169,10 +168,10 @@ app.whenReady().then(async () => {
 
   registerIpc(refreshTray)
 
-  // 自更新接线：窗口用 getter 惰性获取（事件在 checkForUpdates 后才触发）
-  setupUpdater(getMainWindow)
-
   createWindow()
+
+  // 首屏开始加载后再构建托盘菜单，避免启动瞬间与窗口加载抢主线程
+  refreshTray()
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
