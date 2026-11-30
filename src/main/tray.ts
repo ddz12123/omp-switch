@@ -20,6 +20,8 @@ interface TraySetupOptions {
 }
 
 let tray: Tray | null = null
+/** 托盘菜单重建防抖：连续保存配置时合并为一次读盘 + 菜单构建 */
+let refreshTimer: ReturnType<typeof setTimeout> | null = null
 
 export function setupTray(options: TraySetupOptions): { refreshTray: () => void } {
   const icon = nativeImage.createFromPath(options.iconPath)
@@ -28,7 +30,12 @@ export function setupTray(options: TraySetupOptions): { refreshTray: () => void 
   tray.on('click', options.showWindow)
 
   const refreshTray = (): void => {
-    void buildMenu(options).then((menu) => tray?.setContextMenu(menu))
+    // 保存配置会连续触发多次刷新：150ms 内的重复调用合并，避免反复读盘/解析 YAML
+    if (refreshTimer) clearTimeout(refreshTimer)
+    refreshTimer = setTimeout(() => {
+      refreshTimer = null
+      void buildMenu(options).then((menu) => tray?.setContextMenu(menu))
+    }, 150)
   }
   // 首次菜单由调用方在窗口创建后再触发（见 main/index.ts），避免启动抢主线程
   return { refreshTray }

@@ -21,7 +21,9 @@ const PI_PLUGIN_ITEM: NavItem = { id: 'plugins', label: '插件管理', icon: Bl
 const SETTINGS_ITEM: NavItem = { id: 'settings', label: '设置', icon: Settings }
 
 export function Sidebar(): React.JSX.Element {
-  const { agent, page, setPage } = useApp()
+  const agent = useApp((state) => state.agent)
+  const page = useApp((state) => state.page)
+  const setPage = useApp((state) => state.setPage)
 
   const itemCls = (id: PageId): string =>
     cn(

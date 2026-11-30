@@ -621,10 +621,11 @@ export const OMP_CONFIG_SCHEMA: ConfigFieldGroup[] = [
       },
       {
         key: 'tui.maxFps',
-        type: 'number',
+        type: 'select',
         label: '重绘帧率上限',
         desc: 'TUI 每秒最多重绘次数，默认 30',
-        placeholder: '30'
+        options: ['30 fps（默认）', '15 fps', '4 fps', '1 fps'],
+        valueMap: { '30 fps（默认）': 30, '15 fps': 15, '4 fps': 4, '1 fps': 1 }
       },
       {
         key: 'display.shimmer',
@@ -782,13 +783,21 @@ export const OMP_CONFIG_SCHEMA: ConfigFieldGroup[] = [
       },
       {
         key: 'ask.timeout',
-        type: 'number',
+        type: 'select',
         label: 'ask 自动提交超时',
-        desc: 'ask 表单等待多少秒后按预选答案自动提交，0 关闭',
-        placeholder: '0'
+        desc: 'ask 表单等待多久后按预选答案自动提交',
+        options: ['关闭', '15 秒', '30 秒', '60 秒', '120 秒'],
+        valueMap: { 关闭: 0, '15 秒': 15, '30 秒': 30, '60 秒': 60, '120 秒': 120 }
       },
       TREE_FILTER_MODE_FIELD,
-      AUTOCOMPLETE_MAX_VISIBLE_FIELD,
+      {
+        key: 'autocompleteMaxVisible',
+        type: 'select',
+        label: '补全可见条数',
+        desc: '3 - 20',
+        options: ['3', '5', '7', '10', '15', '20'],
+        valueMap: { '3': 3, '5': 5, '7': 7, '10': 10, '15': 15, '20': 20 }
+      },
       { key: 'tui.vimMode', type: 'boolean', label: 'Vim 编辑模式' },
       {
         key: 'tui.mouse',
@@ -874,7 +883,14 @@ export const OMP_CONFIG_SCHEMA: ConfigFieldGroup[] = [
     label: '重试与回退',
     fields: [
       { key: 'retry.enabled', type: 'boolean', label: '启用自动重试' },
-      { key: 'retry.maxRetries', type: 'number', label: '最大重试次数', desc: '默认 10' },
+      {
+        key: 'retry.maxRetries',
+        type: 'select',
+        label: '最大重试次数',
+        desc: '默认 10',
+        options: ['1', '2', '3', '5', '10'],
+        valueMap: { '1': 1, '2': 2, '3': 3, '5': 5, '10': 10 }
+      },
       { key: 'retry.modelFallback', type: 'boolean', label: '允许回退模型' },
       {
         key: 'retry.waitForUsageReset',
@@ -975,10 +991,11 @@ export const OMP_CONFIG_SCHEMA: ConfigFieldGroup[] = [
       { key: 'lsp.formatOnWrite', type: 'boolean', label: '写入后格式化' },
       {
         key: 'read.defaultLimit',
-        type: 'number',
+        type: 'select',
         label: 'read 默认行数',
         desc: '模型调用 read 未指定行数时返回的行数，默认 300',
-        placeholder: '300'
+        options: ['200 行', '300 行', '500 行', '1000 行', '5000 行'],
+        valueMap: { '200 行': 200, '300 行': 300, '500 行': 500, '1000 行': 1000, '5000 行': 5000 }
       },
       {
         key: 'read.renderMarkdown',
@@ -1058,10 +1075,11 @@ export const OMP_CONFIG_SCHEMA: ConfigFieldGroup[] = [
       { key: 'goal.enabled', type: 'boolean', label: '目标模式' },
       {
         key: 'task.maxConcurrency',
-        type: 'number',
+        type: 'select',
         label: '子代理并发上限',
         desc: '同时运行的子代理数量，默认 32',
-        placeholder: '32'
+        options: ['不限', '1', '2', '4', '8', '16', '32', '64'],
+        valueMap: { 不限: 0, '1': 1, '2': 2, '4': 4, '8': 8, '16': 16, '32': 32, '64': 64 }
       },
       {
         key: 'skills.enableSkillCommands',

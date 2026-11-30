@@ -134,7 +134,7 @@ function PluginCard({
   return (
     <Card
       className={cn(
-        'group supports-[backdrop-filter]:bg-card/85 supports-[backdrop-filter]:backdrop-blur-sm gap-0 overflow-hidden py-0 transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md motion-reduce:transition-none motion-reduce:hover:translate-y-0'
+        'group gap-0 overflow-hidden py-0 transition-[transform,box-shadow] duration-200 hover:-translate-y-0.5 hover:shadow-md motion-reduce:transition-none motion-reduce:hover:translate-y-0'
       )}
     >
       <div className="flex items-start gap-3 px-4 pt-4 pb-3">
@@ -285,7 +285,7 @@ function PluginCard({
 
 function LocalExtensionCard({ extension }: { extension: PiLocalExtensionInfo }): React.JSX.Element {
   return (
-    <Card className="group supports-[backdrop-filter]:bg-card/85 supports-[backdrop-filter]:backdrop-blur-sm gap-3 py-4 transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md motion-reduce:transition-none motion-reduce:hover:translate-y-0">
+    <Card className="group gap-3 py-4 transition-[transform,box-shadow] duration-200 hover:-translate-y-0.5 hover:shadow-md motion-reduce:transition-none motion-reduce:hover:translate-y-0">
       <div className="flex items-start gap-3 px-4">
         <div
           className={cn(

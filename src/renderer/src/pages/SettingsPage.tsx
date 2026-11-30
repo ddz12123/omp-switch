@@ -177,33 +177,32 @@ function updaterBanner(event: UpdaterEvent): { tone: BannerTone; text: string } 
 }
 
 export default function SettingsPage({ onBack }: { onBack?: () => void }): React.JSX.Element {
-  const {
-    theme,
-    setTheme,
-    closeBehavior,
-    setCloseBehavior,
-    statuses,
-    agentOrder,
-    hiddenAgents,
-    setAgentOrder,
-    setAgentHidden,
-    appConfigPath,
-    appConfigIssue,
-    changeAppConfigDir,
-    restoreAppConfigBackup,
-    resetInvalidAppConfig,
-    skillsDir,
-    skillsSyncMode,
-    setSkillsSyncMode,
-    changeSkillsDir,
-    addSessionCustomDir,
-    removeSessionCustomDir,
-    updater,
-    checkUpdate,
-    downloadUpdate,
-    installUpdate,
-    reload
-  } = useApp()
+  // 按字段订阅：避免供应商/加载状态等无关变化重渲染整个设置页
+  const theme = useApp((state) => state.theme)
+  const setTheme = useApp((state) => state.setTheme)
+  const closeBehavior = useApp((state) => state.closeBehavior)
+  const setCloseBehavior = useApp((state) => state.setCloseBehavior)
+  const statuses = useApp((state) => state.statuses)
+  const agentOrder = useApp((state) => state.agentOrder)
+  const hiddenAgents = useApp((state) => state.hiddenAgents)
+  const setAgentOrder = useApp((state) => state.setAgentOrder)
+  const setAgentHidden = useApp((state) => state.setAgentHidden)
+  const appConfigPath = useApp((state) => state.appConfigPath)
+  const appConfigIssue = useApp((state) => state.appConfigIssue)
+  const changeAppConfigDir = useApp((state) => state.changeAppConfigDir)
+  const restoreAppConfigBackup = useApp((state) => state.restoreAppConfigBackup)
+  const resetInvalidAppConfig = useApp((state) => state.resetInvalidAppConfig)
+  const skillsDir = useApp((state) => state.skillsDir)
+  const skillsSyncMode = useApp((state) => state.skillsSyncMode)
+  const setSkillsSyncMode = useApp((state) => state.setSkillsSyncMode)
+  const changeSkillsDir = useApp((state) => state.changeSkillsDir)
+  const addSessionCustomDir = useApp((state) => state.addSessionCustomDir)
+  const removeSessionCustomDir = useApp((state) => state.removeSessionCustomDir)
+  const updater = useApp((state) => state.updater)
+  const checkUpdate = useApp((state) => state.checkUpdate)
+  const downloadUpdate = useApp((state) => state.downloadUpdate)
+  const installUpdate = useApp((state) => state.installUpdate)
+  const reload = useApp((state) => state.reload)
 
   const [resetConfigOpen, setResetConfigOpen] = useState(false)
 

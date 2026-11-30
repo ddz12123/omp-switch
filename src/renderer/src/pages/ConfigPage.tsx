@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { FileCode, FolderOpen, Loader2, RefreshCw, RotateCcw, Save } from 'lucide-react'
 import { toast } from 'sonner'
 import type { ConfigFieldsResult } from '@shared/types'
@@ -18,7 +18,7 @@ function sameValue(a: unknown, b: unknown): boolean {
 
 /** 全局配置可视化：schema 驱动表单 + 统一保存（只写变更字段，未知字段保留） */
 export default function ConfigPage(): React.JSX.Element {
-  const { agent } = useApp()
+  const agent = useApp((state) => state.agent)
   const [result, setResult] = useState<ConfigFieldsResult | null>(null)
   /** 编辑中的字段值；null = 无未保存修改 */
   const [draft, setDraft] = useState<Record<string, unknown> | null>(null)
@@ -52,11 +52,8 @@ export default function ConfigPage(): React.JSX.Element {
     setDraft((prev) => ({ ...(prev ?? result?.values ?? {}), [key]: value }))
   }
 
-  /** 与磁盘值的差异：updates 为写入值，deletes 为要删除的字段路径 */
-  const buildPatch = (): {
-    updates: Record<string, unknown>
-    deletes: string[]
-  } => {
+  /** 与磁盘值的差异：updates 为写入值，deletes 为要删除的字段路径（按草稿缓存，避免每次渲染重复遍历） */
+  const patch = useMemo(() => {
     const updates: Record<string, unknown> = {}
     const deletes: string[] = []
     if (!result || !draft) return { updates, deletes }
@@ -66,11 +63,11 @@ export default function ConfigPage(): React.JSX.Element {
       else updates[key] = value
     }
     return { updates, deletes }
-  }
+  }, [result, draft])
 
   const handleSave = async (): Promise<void> => {
     if (!result || !draft || saving) return
-    const { updates, deletes } = buildPatch()
+    const { updates, deletes } = patch
     if (Object.keys(updates).length === 0 && deletes.length === 0) {
       setDraft(null)
       return
@@ -87,10 +84,7 @@ export default function ConfigPage(): React.JSX.Element {
     }
   }
 
-  const dirty =
-    result !== null &&
-    draft !== null &&
-    (Object.keys(buildPatch().updates).length > 0 || buildPatch().deletes.length > 0)
+  const dirty = Object.keys(patch.updates).length > 0 || patch.deletes.length > 0
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-5">
@@ -112,14 +106,18 @@ export default function ConfigPage(): React.JSX.Element {
               <RefreshCw />
               刷新
             </Button>
-            <Button variant="ghost" disabled={draft === null} onClick={() => setDraft(null)}>
-              <RotateCcw />
-              重置
-            </Button>
-            <Button onClick={() => void handleSave()} disabled={!dirty || saving}>
-              <Save />
-              {saving ? '保存中…' : dirty ? '保存' : '无修改'}
-            </Button>
+            {dirty && (
+              <Button variant="ghost" onClick={() => setDraft(null)}>
+                <RotateCcw />
+                重置
+              </Button>
+            )}
+            {(dirty || saving) && (
+              <Button onClick={() => void handleSave()} disabled={saving}>
+                <Save />
+                {saving ? '保存中…' : '保存'}
+              </Button>
+            )}
           </div>
         </div>
       </div>

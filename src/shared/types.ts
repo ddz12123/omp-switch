@@ -15,10 +15,56 @@ export interface ModelCost {
   [key: string]: unknown
 }
 
+/**
+ * pi models.json 的每模型思考档位映射：档位 → 发送给供应商的值。
+ * 字符串 = 实际发送值；null = 隐藏该档（不可用）；缺省 = 沿用官方默认。
+ * xhigh / max 只有在映射为字符串时才会出现在可选档位里。
+ */
+export interface ModelThinkingLevelMap {
+  off?: string | null
+  minimal?: string | null
+  low?: string | null
+  medium?: string | null
+  high?: string | null
+  xhigh?: string | null
+  max?: string | null
+  [key: string]: string | null | undefined
+}
+
+/** omp 每模型思考档位（models.yml 的 thinking 段） */
+export type OmpThinkingMode =
+  'effort' | 'budget' | 'google-level' | 'anthropic-adaptive' | 'anthropic-budget-effort'
+
+export type OmpThinkingEffort = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+
+/**
+ * omp 的每模型思考配置：
+ * - mode 必填（仅当配置了 thinking）
+ * - efforts 是可用档位（不放进来的档位即不可用）
+ * - effortMap 把档位映射成实际发给供应商的值
+ * - levels / minLevel / maxLevel 是旧版写法，官方会归一化到 efforts
+ */
+export interface OmpThinkingConfig {
+  mode: OmpThinkingMode
+  efforts?: OmpThinkingEffort[]
+  defaultLevel?: OmpThinkingEffort
+  effortMap?: Partial<Record<OmpThinkingEffort, string>>
+  supportsDisplay?: boolean
+  requiresEffort?: boolean
+  levels?: OmpThinkingEffort[]
+  minLevel?: OmpThinkingEffort
+  maxLevel?: OmpThinkingEffort
+  [key: string]: unknown
+}
+
 export interface ModelDef {
   id: string
   name?: string
   reasoning?: boolean
+  /** pi：每模型思考档位映射 */
+  thinkingLevelMap?: ModelThinkingLevelMap
+  /** omp：每模型思考档位配置 */
+  thinking?: OmpThinkingConfig
   input?: string[]
   contextWindow?: number
   maxTokens?: number

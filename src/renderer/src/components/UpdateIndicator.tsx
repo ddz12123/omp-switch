@@ -11,7 +11,9 @@ import { Button } from './ui/button'
  * 其余状态（idle / not-available / dev / error）不显示，避免打扰。
  */
 export default function UpdateIndicator(): React.JSX.Element | null {
-  const { updater, downloadUpdate, installUpdate } = useApp()
+  const updater = useApp((state) => state.updater)
+  const downloadUpdate = useApp((state) => state.downloadUpdate)
+  const installUpdate = useApp((state) => state.installUpdate)
   switch (updater.status) {
     case 'checking':
       return (

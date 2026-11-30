@@ -30,6 +30,9 @@ import {
 } from './ui/dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select'
 import ConfirmDialog from './ConfirmDialog'
+import ModelThinkingLevels from './ModelThinkingLevels'
+import ModelThinkingConfig from './ModelThinkingConfig'
+import Combobox from './ui/combobox'
 
 /** Pi models.json 支持的 API 类型（pi-ai KnownApi 全集 10 种，api 字段为自由字符串均可写） */
 const PI_API_OPTIONS = [
@@ -245,11 +248,14 @@ function setUnknownField<T extends Record<string, unknown>>(
 function ModelFields({
   agent,
   model,
+  modelOptions,
   onChange,
   autoFocus = false
 }: {
   agent: AgentId
   model: ModelDef
+  /** 可选模型（provider/model），供 compactionModel / contextPromotionTarget 下拉使用 */
+  modelOptions: string[]
   onChange: (next: ModelDef) => void
   autoFocus?: boolean
 }): React.JSX.Element {
@@ -396,28 +402,30 @@ function ModelFields({
           />
         </div>
       </div>
+      {agent === 'pi' && <ModelThinkingLevels model={model} onChange={onChange} />}
+      {agent === 'omp' && <ModelThinkingConfig model={model} onChange={onChange} />}
       {agent === 'omp' && (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <div className="grid gap-1">
-            <Label htmlFor={`${fieldId}-promotion`} className="text-muted-foreground text-xs">
-              contextPromotionTarget
-            </Label>
-            <Input
-              id={`${fieldId}-promotion`}
-              value={stringValue(model.contextPromotionTarget)}
-              onChange={(e) => setString('contextPromotionTarget', e.target.value)}
-              placeholder="可选"
+            <Label className="text-muted-foreground text-xs">contextPromotionTarget</Label>
+            <Combobox
+              value={stringValue(model.contextPromotionTarget) || null}
+              options={modelOptions}
+              allowCustom
+              unsetLabel="未设置"
+              searchPlaceholder="搜索模型…"
+              onChange={(value) => setString('contextPromotionTarget', value ?? '')}
             />
           </div>
           <div className="grid gap-1">
-            <Label htmlFor={`${fieldId}-compaction`} className="text-muted-foreground text-xs">
-              compactionModel
-            </Label>
-            <Input
-              id={`${fieldId}-compaction`}
-              value={stringValue(model.compactionModel)}
-              onChange={(e) => setString('compactionModel', e.target.value)}
-              placeholder="provider/model 或模型 id"
+            <Label className="text-muted-foreground text-xs">compactionModel</Label>
+            <Combobox
+              value={stringValue(model.compactionModel) || null}
+              options={modelOptions}
+              allowCustom
+              unsetLabel="未设置"
+              searchPlaceholder="搜索模型…"
+              onChange={(value) => setString('compactionModel', value ?? '')}
             />
           </div>
           <div className="grid gap-1">
@@ -542,23 +550,27 @@ export default function ProviderDialog({
   // ── 未保存修改保护（B1）：ESC/取消时若有改动需确认 ──
   const [open, setOpen] = useState(true)
   const [guardOpen, setGuardOpen] = useState(false)
-  const initialSnapshot = useState(() => ({
-    name: originalName ?? '',
-    provider: cloneProvider(initial),
-    website: originalName ? getWebsite(agent, originalName) : '',
-    headers: jsonFieldValue(initial?.headers),
-    compat: jsonFieldValue(initial?.compat),
-    modelOverrides: jsonFieldValue(initial?.modelOverrides)
-  }))[0]
-  const dirty =
-    name !== initialSnapshot.name ||
-    website !== initialSnapshot.website ||
-    JSON.stringify(provider) !== JSON.stringify(initialSnapshot.provider) ||
-    headersText !== initialSnapshot.headers ||
-    compatText !== initialSnapshot.compat ||
-    modelOverridesText !== initialSnapshot.modelOverrides
-  /** 有改动时先弹确认再关闭；无改动直接关闭 */
+  const initialSnapshot = useState(() => {
+    const initialProvider = cloneProvider(initial)
+    return {
+      name: originalName ?? '',
+      /** 初始 provider 的序列化结果：只在关闭确认时做一次深比较 */
+      providerJson: JSON.stringify(initialProvider),
+      website: originalName ? getWebsite(agent, originalName) : '',
+      headers: jsonFieldValue(initial?.headers),
+      compat: jsonFieldValue(initial?.compat),
+      modelOverrides: jsonFieldValue(initial?.modelOverrides)
+    }
+  })[0]
+  /** 有改动时先弹确认再关闭；无改动直接关闭（仅关闭时深比较，避免每次输入都序列化整份 provider） */
   const requestClose = (): void => {
+    const dirty =
+      name !== initialSnapshot.name ||
+      website !== initialSnapshot.website ||
+      JSON.stringify(provider) !== initialSnapshot.providerJson ||
+      headersText !== initialSnapshot.headers ||
+      compatText !== initialSnapshot.compat ||
+      modelOverridesText !== initialSnapshot.modelOverrides
     if (dirty) setGuardOpen(true)
     else onClose()
   }
@@ -583,7 +595,9 @@ export default function ProviderDialog({
   }
 
   // ── 模型被角色引用提示（A3） ──
-  const { switchState } = useApp()
+  // 只订阅用到的字段：应用后台刷新/更新状态时不再连带重渲染整个弹窗
+  const switchState = useApp((state) => state.switchState)
+  const providers = useApp((state) => state.providers)
   /** 引用当前正在编辑的供应商 + 指定模型 id 的角色列表 */
   const rolesUsingModel = (modelId: string): string[] =>
     Object.entries(switchState.roles)
@@ -591,6 +605,22 @@ export default function ProviderDialog({
       .map(([role]) => role)
 
   const models = provider.models ?? []
+  /** 模型选择下拉的候选：已保存的供应商 + 当前编辑中的供应商（可能尚未保存） */
+  const modelOptions = useMemo(() => {
+    const keys = new Set<string>()
+    for (const [providerName, item] of Object.entries(providers)) {
+      for (const entry of item.models ?? []) {
+        if (entry.id) keys.add(`${providerName}/${entry.id}`)
+      }
+    }
+    const currentProvider = (name.trim() || originalName || '').trim()
+    if (currentProvider) {
+      for (const entry of models) {
+        if (entry.id.trim()) keys.add(`${currentProvider}/${entry.id}`)
+      }
+    }
+    return [...keys].sort((a, b) => a.localeCompare(b))
+  }, [providers, name, originalName, models])
   /** 发现弹框内的模型搜索：只影响勾选列表的可见项，搜索框固定不滚动 */
   const visibleFetched = useMemo(() => {
     const keyword = modelQuery.trim().toLowerCase()
@@ -830,7 +860,7 @@ export default function ProviderDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="-mr-4 grid min-h-0 flex-1 content-start gap-4 overflow-y-auto pr-4 pb-4">
+        <div className="-mr-4 grid min-h-0 flex-1 content-start gap-4 overflow-x-hidden overflow-y-auto pr-4 pb-4">
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-1.5">
               <Label htmlFor="p-name">名称</Label>
@@ -1126,9 +1156,11 @@ export default function ProviderDialog({
               const isOpen = expanded === index
               const panelId = `provider-model-${index}`
               const usedBy = rolesUsingModel(model.id)
+              // 用索引做 key：模型 id 参与 key 会导致编辑时每敲一个字符整行卸载重挂，
+              // 输入框掉焦点并明显卡顿；行内没有依赖 key 的本地状态
               return (
                 <div
-                  key={`${model.id}-${index}`}
+                  key={index}
                   className="rounded-lg border border-black/[0.06] shadow-xs dark:border-white/[0.08]"
                 >
                   <div className="hover:bg-muted/40 flex items-center gap-2 rounded-lg px-2 py-1 transition-colors">
@@ -1137,32 +1169,35 @@ export default function ProviderDialog({
                       aria-expanded={isOpen}
                       aria-controls={panelId}
                       onClick={() => setExpanded(isOpen ? null : index)}
-                      className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-1 text-left"
+                      className="flex min-w-0 flex-1 flex-col gap-0.5 rounded-md px-1 py-1 text-left"
                     >
-                      <ChevronRight
-                        className={cn(
-                          'text-muted-foreground size-4 shrink-0 transition-transform duration-200 [transition-timing-function:var(--ease-fluid)]',
-                          isOpen && 'rotate-90'
-                        )}
-                        aria-hidden="true"
-                      />
-                      <span className="min-w-0 flex-1 truncate font-mono text-sm">
-                        {model.id || <span className="text-muted-foreground">未命名模型</span>}
+                      <span className="flex w-full min-w-0 items-center gap-2">
+                        <ChevronRight
+                          className={cn(
+                            'text-muted-foreground size-4 shrink-0 transition-transform duration-200 [transition-timing-function:var(--ease-fluid)]',
+                            isOpen && 'rotate-90'
+                          )}
+                          aria-hidden="true"
+                        />
+                        <span className="min-w-0 flex-1 truncate font-mono text-sm">
+                          {model.id || <span className="text-muted-foreground">未命名模型</span>}
+                        </span>
                       </span>
+                      {/* 角色引用可能很长：单独一行并允许断行，避免把弹窗撑出横向滚动条 */}
                       {usedBy.length > 0 && (
                         <span
-                          className="text-muted-foreground shrink-0 text-[10px]"
+                          className="text-muted-foreground w-full pl-6 text-[10px] leading-tight break-words"
                           title={`角色 ${usedBy.join('、')} 正在引用该模型`}
                         >
                           被 {usedBy.join('/')} 引用
                         </span>
                       )}
-                      {model.name && (
-                        <span className="text-muted-foreground max-w-44 shrink-0 truncate text-xs">
-                          {model.name}
-                        </span>
-                      )}
                     </button>
+                    {model.name && (
+                      <span className="text-muted-foreground max-w-44 shrink-0 truncate text-xs">
+                        {model.name}
+                      </span>
+                    )}
                     <Button
                       type="button"
                       variant="ghost"
@@ -1198,6 +1233,7 @@ export default function ProviderDialog({
                       <ModelFields
                         agent={agent}
                         model={model}
+                        modelOptions={modelOptions}
                         onChange={(next) => {
                           // 改模型 id 时记录旧 id → 新 id，保存后联动同步角色引用
                           if (next.id !== model.id) trackRename(model.id, next.id)
@@ -1260,7 +1296,13 @@ export default function ProviderDialog({
                 </DialogDescription>
               </DialogHeader>
               <div className="-mr-4 min-h-0 flex-1 overflow-y-auto pr-4 pb-4">
-                <ModelFields agent={agent} model={draft} onChange={setDraft} autoFocus />
+                <ModelFields
+                  agent={agent}
+                  model={draft}
+                  modelOptions={modelOptions}
+                  onChange={setDraft}
+                  autoFocus
+                />
               </div>
               {draftError && (
                 <p className="text-destructive text-sm" role="alert">

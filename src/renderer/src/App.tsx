@@ -42,21 +42,20 @@ function PageFallback(): React.JSX.Element {
 }
 
 export default function App(): React.JSX.Element {
-  const {
-    agent,
-    page,
-    returnPage,
-    statuses,
-    error,
-    agentOrder,
-    hiddenAgents,
-    initialized,
-    setAgent,
-    setPage,
-    init,
-    reload,
-    clearError
-  } = useApp()
+  // 按字段订阅：避免后台刷新/更新状态等无关变化重渲染整个外壳
+  const agent = useApp((state) => state.agent)
+  const page = useApp((state) => state.page)
+  const returnPage = useApp((state) => state.returnPage)
+  const statuses = useApp((state) => state.statuses)
+  const error = useApp((state) => state.error)
+  const agentOrder = useApp((state) => state.agentOrder)
+  const hiddenAgents = useApp((state) => state.hiddenAgents)
+  const initialized = useApp((state) => state.initialized)
+  const setAgent = useApp((state) => state.setAgent)
+  const setPage = useApp((state) => state.setPage)
+  const init = useApp((state) => state.init)
+  const reload = useApp((state) => state.reload)
+  const clearError = useApp((state) => state.clearError)
   const [closeConfirmOpen, setCloseConfirmOpen] = useState(false)
 
   useEffect(() => {
@@ -83,8 +82,15 @@ export default function App(): React.JSX.Element {
         window.api.closeAction(behavior)
       }
     })
-    // 窗口重新聚焦时刷新，避免外部（CLI/手工编辑）改动后界面陈旧
-    const onFocus = (): void => void useApp.getState().reload()
+    // 窗口重新聚焦时刷新，避免外部（CLI/手工编辑）改动后界面陈旧；
+    // 800ms 内重复聚焦不重复读盘，避免频繁 Alt+Tab 触发整页重渲染
+    let lastFocusReload = 0
+    const onFocus = (): void => {
+      const now = Date.now()
+      if (now - lastFocusReload < 800) return
+      lastFocusReload = now
+      void useApp.getState().reload()
+    }
     window.addEventListener('focus', onFocus)
     // Ctrl/Cmd + 1/2 快速切换 Pi / OMP（AGENT_IDS 顺序）
     const onKeyDown = (event: KeyboardEvent): void => {
