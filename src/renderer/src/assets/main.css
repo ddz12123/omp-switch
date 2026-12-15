@@ -80,6 +80,17 @@
 }
 
 @layer base {
+  /* 应用外壳：html/body/#root 锁满视口高度且禁止窗口级滚动，
+     所有滚动都发生在各页面内部容器；玻璃画布等绝对定位溢出不得把页面撑出第二根滚动条 */
+  html,
+  body,
+  #root {
+    height: 100%;
+    overflow: hidden;
+  }
+  body {
+    overscroll-behavior: none;
+  }
   * {
     @apply border-border outline-ring/50;
   }
