@@ -7,6 +7,7 @@ import {
   Download,
   ExternalLink,
   FileCode2,
+  SquarePen,
   FolderOpen,
   ListFilter,
   Loader2,
@@ -542,9 +543,15 @@ export default function PiPluginsPage(): React.JSX.Element {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="outline" size="sm" onClick={() => setRawConfigOpen(true)}>
-            <FileCode2 />
-            编辑配置文件
+          <Button
+            variant="outline"
+            size="sm"
+            className="px-2"
+            title="编辑配置文件"
+            aria-label="编辑配置文件"
+            onClick={() => setRawConfigOpen(true)}
+          >
+            <SquarePen />
           </Button>
           <Button
             variant="outline"

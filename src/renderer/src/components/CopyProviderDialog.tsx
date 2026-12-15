@@ -1,7 +1,9 @@
+import { useState } from 'react'
 import { ArrowRight, Check } from 'lucide-react'
-import type { AgentId, Provider } from '@shared/types'
-import { agentLabel, otherAgentOf, pickCoreProvider } from '../lib/providerTransfer'
+import { AGENT_IDS, type AgentId, type Provider } from '@shared/types'
+import { agentLabel, otherAgentOf, pickCoreProvider, uniqueName } from '../lib/providerTransfer'
 import { AgentIcon } from './AgentIcon'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select'
 import {
   Dialog,
   DialogContent,
@@ -28,9 +30,10 @@ interface CopyProviderDialogProps {
   provider: Provider
   /** 该供应商记录的官网地址（存在应用配置里，空串 = 没有） */
   website: string
-  /** 目标侧最终使用的名字（重名时已自动加 -copy 后缀） */
-  resolvedName: string
-  onCopy: () => Promise<void>
+  /** 各目标 Agent 已有的供应商名（按 Agent 分组），供选中目标时计算是否重名；缺失视为无重名 */
+  targetNames: Partial<Record<AgentId, string[]>>
+  /** 执行复制到指定目标 Agent；成功后由父组件关闭弹框 */
+  onCopy: (target: AgentId) => void
   onClose: () => void
 }
 
@@ -44,11 +47,14 @@ export default function CopyProviderDialog({
   name,
   provider,
   website,
-  resolvedName,
+  targetNames,
   onCopy,
   onClose
 }: CopyProviderDialogProps): React.JSX.Element {
-  const target = otherAgentOf(from)
+  // 目标 Agent 自由选（默认配对目标）；重名后缀按所选目标侧的现有供应商实时计算
+  const targets = AGENT_IDS.filter((id) => id !== from)
+  const [target, setTarget] = useState<AgentId>(() => otherAgentOf(from))
+  const resolvedName = uniqueName(name, targetNames[target] ?? [])
   const core = pickCoreProvider(provider)
   const models = core.models ?? []
   const renamed = resolvedName !== name
@@ -79,8 +85,21 @@ export default function CopyProviderDialog({
             <AgentIcon agent={from} className="size-5 shrink-0" />
             <span className="min-w-0 flex-1 truncate font-mono text-sm">{name}</span>
             <ArrowRight className="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
-            <AgentIcon agent={target} className="size-5 shrink-0" />
-            <span className="min-w-0 flex-1 truncate font-mono text-sm">{resolvedName}</span>
+            <Select value={target} onValueChange={(v) => setTarget(v as AgentId)}>
+              <SelectTrigger className="w-40 shrink-0" aria-label="目标 Agent">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {targets.map((id) => (
+                  <SelectItem key={id} value={id}>
+                    <span className="flex items-center gap-2">
+                      <AgentIcon agent={id} className="size-4 shrink-0" />
+                      {agentLabel(id)}
+                    </span>
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
 
           <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-xs">
@@ -140,7 +159,7 @@ export default function CopyProviderDialog({
           <Button type="button" variant="outline" onClick={onClose}>
             取消
           </Button>
-          <Button type="button" onClick={() => void onCopy()}>
+          <Button type="button" onClick={() => onCopy(target)}>
             <Check aria-hidden="true" />
             复制到 {agentLabel(target)}
           </Button>

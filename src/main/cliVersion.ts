@@ -21,9 +21,10 @@ interface CliSpec {
 }
 
 /**
- * pi / omp 两个 CLI 的检测规格。
+ * pi / omp / opencode 三个 CLI 的检测规格。
  * - pi：npm 全局安装的 @earendil-works/pi-coding-agent，安装/升级都用 npm install
  * - omp：bun 全局安装的 @oh-my-pi/pi-coding-agent，升级可用自带的 omp update 或重新 bun install
+ * - opencode：npm 全局安装的 @opencode/cli，升级可用 opencode upgrade 或重装
  */
 const CLI_SPECS: Record<AgentId, CliSpec> = {
   pi: {
@@ -35,8 +36,21 @@ const CLI_SPECS: Record<AgentId, CliSpec> = {
   omp: {
     versionCommand: 'omp --version',
     npmPackage: '@oh-my-pi/pi-coding-agent',
-    installCommands: ['bun install -g @oh-my-pi/pi-coding-agent'],
-    upgradeCommands: ['omp update', 'bun install -g @oh-my-pi/pi-coding-agent']
+    installCommands: [
+      'bun install -g @oh-my-pi/pi-coding-agent',
+      'npm install -g @oh-my-pi/pi-coding-agent'
+    ],
+    upgradeCommands: [
+      'omp update',
+      'bun install -g @oh-my-pi/pi-coding-agent',
+      'npm install -g @oh-my-pi/pi-coding-agent'
+    ]
+  },
+  opencode: {
+    versionCommand: 'opencode --version',
+    npmPackage: '@opencode/cli',
+    installCommands: ['npm install -g @opencode/cli'],
+    upgradeCommands: ['opencode upgrade', 'npm install -g @opencode/cli']
   }
 }
 

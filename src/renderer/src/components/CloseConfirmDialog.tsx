@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { LogOut, Minimize2 } from 'lucide-react'
 import { useApp } from '../stores/app'
 import { Button } from './ui/button'
+import { Checkbox } from './ui/checkbox'
 import {
   Dialog,
   DialogContent,
@@ -40,12 +41,7 @@ export default function CloseConfirmDialog({
         </DialogHeader>
 
         <label className="flex cursor-pointer items-center gap-2 text-sm">
-          <input
-            type="checkbox"
-            checked={remember}
-            onChange={(e) => setRemember(e.target.checked)}
-            className="accent-primary size-4"
-          />
+          <Checkbox checked={remember} onCheckedChange={setRemember} aria-label="记住我的选择" />
           记住我的选择，不再询问（可在设置中修改）
         </label>
 

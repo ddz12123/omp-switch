@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import {
-  ArrowLeft,
   Download,
   ExternalLink,
   FolderGit2,
@@ -27,6 +26,7 @@ import { AgentIcon } from '../components/AgentIcon'
 import ConfirmDialog from '../components/ConfirmDialog'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
+import { TactilePushButton } from '@renderer/components/leibox/tactile-push-button/TactilePushButton'
 import { Input } from '../components/ui/input'
 import { Switch } from '../components/ui/switch'
 import {
@@ -165,15 +165,12 @@ function RepoManagerView({ onBack }: { onBack: () => void }): React.JSX.Element 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-5">
       <div className="flex shrink-0 items-center gap-3">
-        <Button
-          variant="outline"
-          size="icon"
-          className="shrink-0 rounded-full"
-          title="返回 Skills 管理"
+        <TactilePushButton
+          className="size-9 shrink-0"
           onClick={onBack}
-        >
-          <ArrowLeft />
-        </Button>
+          title="返回 Skills 管理"
+          ariaLabel="返回 Skills 管理"
+        />
         <div>
           <h2 className="text-lg font-semibold">管理技能仓库</h2>
           <p className="text-muted-foreground mt-0.5 text-sm">
@@ -942,15 +939,12 @@ export default function SkillsPage({ onBack }: { onBack?: () => void }): React.J
     <div className="flex min-h-0 flex-1 flex-col gap-4">
       <div className="flex shrink-0 items-start justify-between gap-4">
         <div className="flex items-center gap-3">
-          <Button
-            variant="outline"
-            size="icon"
-            className="shrink-0 rounded-full"
-            title="返回"
+          <TactilePushButton
+            className="size-9 shrink-0"
             onClick={onBack}
-          >
-            <ArrowLeft />
-          </Button>
+            title="返回"
+            ariaLabel="返回"
+          />
           <div>
             <h2 className="text-lg font-semibold">Skills 管理</h2>
             <p className="text-muted-foreground mt-0.5 text-sm">

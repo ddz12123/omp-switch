@@ -16,7 +16,9 @@ const BACKUP_ENTRIES: Array<{ name: string; path: () => string }> = [
   { name: 'omp-models.yml', path: () => getAdapter('omp').providersPath },
   { name: 'omp-config.yml', path: () => getAdapter('omp').switchPath },
   { name: 'pi-models.json', path: () => getAdapter('pi').providersPath },
-  { name: 'pi-settings.json', path: () => getAdapter('pi').switchPath }
+  { name: 'pi-settings.json', path: () => getAdapter('pi').switchPath },
+  // OpenCode 供应商与默认模型同住一个文件（opencode.json/jsonc，路径动态解析），备份条目取其一即可
+  { name: 'opencode-config.json', path: () => getAdapter('opencode').providersPath }
 ]
 
 /** 收集当前存在的可导出配置文件（导出包内的固定文件名 → 磁盘路径） */

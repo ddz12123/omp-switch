@@ -6,7 +6,20 @@ import eslintPluginReactHooks from 'eslint-plugin-react-hooks'
 import eslintPluginReactRefresh from 'eslint-plugin-react-refresh'
 
 export default defineConfig(
-  { ignores: ['**/node_modules', '**/dist', '**/out', 'scripts/**'] },
+  {
+    ignores: [
+      '**/node_modules',
+      '**/dist',
+      '**/out',
+      'scripts/**',
+      // vendored 上游源码（liquid-glass，MIT），保持原样不纳入本仓 lint
+      'src/renderer/src/components/liquid-glass/**',
+      'src/renderer/src/components/leibox/**',
+      // 本机 Agent 工具目录（技能脚本等，非项目代码，与 .gitignore 一致）
+      '.agents/**',
+      '.claude/**'
+    ]
+  },
   tseslint.configs.recommended,
   eslintPluginReact.configs.flat.recommended,
   eslintPluginReact.configs.flat['jsx-runtime'],

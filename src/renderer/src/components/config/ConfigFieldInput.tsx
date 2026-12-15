@@ -88,7 +88,10 @@ export default function ConfigFieldInput({
         const matched = Object.keys(map).find((label) => Object.is(map[label], value))
         selected = matched ?? (value === undefined || value === null ? null : String(value))
       } else {
-        selected = typeof value === 'string' ? value : null
+        // 兼容旧版表单写出的布尔值（如 secrets.enabled 曾是开关）：true/false 按 on/off 显示，
+        // 避免存量文件里读出布尔值时 select 显示成空、看起来像未设置
+        selected =
+          typeof value === 'string' ? value : value === true ? 'on' : value === false ? 'off' : null
       }
       return (
         <Combobox
@@ -110,12 +113,20 @@ export default function ConfigFieldInput({
       return (
         <Input
           type="number"
+          min={field.min}
+          step={field.step}
           value={typeof value === 'number' ? value : ''}
           placeholder={field.placeholder}
           disabled={disabled}
           onChange={(e) => {
             const raw = e.target.value.trim()
-            onChange(raw === '' ? undefined : Number(raw))
+            if (raw === '') return onChange(undefined)
+            const num = Number(raw)
+            if (Number.isNaN(num)) return
+            // min/step 是硬约束而非仅提示：低于下界、或整数要求下填了小数时不接受该输入
+            if (field.min !== undefined && num < field.min) return
+            if (field.step === 1 && !Number.isInteger(num)) return
+            onChange(num)
           }}
         />
       )

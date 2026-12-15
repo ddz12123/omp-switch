@@ -270,7 +270,7 @@ export function registerIpc(refreshTray: () => void): void {
     shell.showItemInFolder(await getAppConfigPath())
   })
 
-  /** 导出配置备份（pi/OMP 模型与角色 + 应用配置打包为 zip），取消返回 null */
+  /** 导出配置备份（各 Agent 模型与默认模型配置 + 应用配置打包为 zip），取消返回 null */
   handle('config:export', async (e) => {
     const win = BrowserWindow.fromWebContents(e.sender)
     const options = {
@@ -379,6 +379,11 @@ export function registerIpc(refreshTray: () => void): void {
     await mkdir(dirname(path), { recursive: true })
     if (existsSync(path)) shell.showItemInFolder(path)
     else await shell.openPath(dirname(path))
+  })
+
+  handle('skills:dir', async () => {
+    const { getSkillsDir } = await lazy.skills()
+    return getSkillsDir()
   })
 
   handle('skills:list', async () => {

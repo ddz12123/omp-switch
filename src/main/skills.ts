@@ -19,6 +19,7 @@ import { getAdapter, listAdapters } from './agents'
 import { getConfigDir, readAppConfig } from './appConfig'
 import { readTextFile, writeTextFileSafe } from './lib/fileio'
 import { removePathNoFollow, replacePreparedPath } from './lib/atomicDirectory'
+import { mapPool } from './sessionParse'
 import type { AtomicPathSwap } from './lib/atomicDirectory'
 
 /**
@@ -417,7 +418,6 @@ async function syncSkill(
 export async function listSkills(): Promise<SkillsListResult> {
   const dir = await getSkillsDir()
   const meta = await readMeta(dir)
-  const skills: SkillInfo[] = []
   let names: string[] = []
   try {
     const entries = await readdir(dir, { withFileTypes: true })
@@ -425,15 +425,16 @@ export async function listSkills(): Promise<SkillsListResult> {
   } catch {
     // 目录尚不存在视为空仓库
   }
-  for (const name of names) {
+  // 每个技能一次 SKILL.md 读取 + 两次同步状态检查；串行 await 在技能多时明显拖慢进页/启动（经 ensureSkillsDir 同样触发）
+  const scanned = await mapPool(names, 8, async (name): Promise<SkillInfo | null> => {
     const md = await readTextFile(join(dir, name, 'SKILL.md'))
-    if (md === null) continue // 没有 SKILL.md 的目录不算技能
+    if (md === null) return null // 没有 SKILL.md 的目录不算技能
     const fm = parseFrontmatter(md)
     const agents: AgentId[] = []
     for (const adapter of listAdapters()) {
       if (await isSyncedTo(dir, name, adapter)) agents.push(adapter.id)
     }
-    skills.push({
+    return {
       dir: name,
       name: fm.name || name,
       description: fm.description,
@@ -441,8 +442,9 @@ export async function listSkills(): Promise<SkillsListResult> {
       branch: meta[name]?.branch,
       path: meta[name]?.path,
       agents
-    })
-  }
+    }
+  })
+  const skills = scanned.filter((s): s is SkillInfo => s !== null)
   skills.sort((a, b) => a.name.localeCompare(b.name))
   return { dir, skills }
 }
@@ -704,17 +706,19 @@ export async function checkSkillUpdates(): Promise<SkillUpdateCheckResult> {
     groups.set(key, group)
   }
 
-  const outdated: string[] = []
-  const modified: string[] = []
-  const failed: SkillUpdateCheckResult['failed'] = []
-  let metaChanged = false
-  for (const { repo, branch, dirs } of groups.values()) {
+  // 各仓库组独立下载 + 比对，并发进行（下载是主要耗时）；结果按分组顺序合并保持输出稳定。
+  // 组内 meta 回填写的是各自 dir 的条目，无共享写冲突。
+  const groupResults = await mapPool([...groups.values()], 4, async ({ repo, branch, dirs }) => {
+    const outdated: string[] = []
+    const modified: string[] = []
+    const failed: SkillUpdateCheckResult['failed'] = []
+    let metaChanged = false
     let entries: ReturnType<AdmZip['getEntries']>
     try {
       entries = await downloadRepoZip(repo, branch)
     } catch (error) {
       failed.push({ repo: `${repo}@${branch}`, message: errorMessage(error) })
-      continue
+      return { outdated, modified, failed, metaChanged }
     }
     const rootPrefix = entries[0]?.entryName.split('/')[0] ?? ''
     for (const dir of dirs) {
@@ -738,8 +742,12 @@ export async function checkSkillUpdates(): Promise<SkillUpdateCheckResult> {
       if (currentHash && m?.contentHash && currentHash !== m.contentHash) modified.push(dir)
       if (!currentHash || currentHash !== remoteHash) outdated.push(dir)
     }
-  }
-  if (metaChanged) await writeMeta(storeDir, meta)
+    return { outdated, modified, failed, metaChanged }
+  })
+  const outdated = groupResults.flatMap((r) => r.outdated)
+  const modified = groupResults.flatMap((r) => r.modified)
+  const failed = groupResults.flatMap((r) => r.failed)
+  if (groupResults.some((r) => r.metaChanged)) await writeMeta(storeDir, meta)
   return { updated: outdated, modified, failed }
 }
 

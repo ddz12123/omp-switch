@@ -174,7 +174,7 @@ export class OmpAdapter implements AgentAdapter {
     if (isPlainObject(root) && isPlainObject(root.modelRoles)) {
       for (const [role, value] of Object.entries(root.modelRoles)) {
         if (typeof value === 'string') {
-          // omp 的 effort 后缀额外支持 auto
+          // omp 的 effort 后缀额外支持 persistent 与 auto
           roles[role] = parseModelRef(value, OMP_EFFORT_LEVELS)
         }
       }

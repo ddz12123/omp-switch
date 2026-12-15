@@ -2,7 +2,6 @@ import { useCallback, useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import {
   AlertTriangle,
-  ArrowLeft,
   Braces,
   FolderOpen,
   Loader2,
@@ -20,9 +19,13 @@ import type {
   McpTransport
 } from '@shared/types'
 import { AGENT_IDS } from '@shared/types'
+
+/** 支持集中同步的 Agent；OpenCode 的 MCP 在 opencode.json 的 mcp 下且格式不同，暂不接入目标选择 */
+const MCP_AGENT_IDS: AgentId[] = AGENT_IDS.filter((id) => id !== 'opencode')
 import { errorMessage, useApp } from '../stores/app'
 import { cn } from '../lib/utils'
 import { AgentIcon } from '../components/AgentIcon'
+import { TactilePushButton } from '@renderer/components/leibox/tactile-push-button/TactilePushButton'
 import ConfirmDialog from '../components/ConfirmDialog'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
@@ -144,7 +147,7 @@ function McpEditDialog({ original, onClose, onSaved }: McpEditDialogProps): Reac
       new Set(
         original
           ? original.agents
-          : AGENT_IDS.filter((id) => statuses.find((status) => status.id === id)?.installed)
+          : MCP_AGENT_IDS.filter((id) => statuses.find((status) => status.id === id)?.installed)
       )
   )
   const [saving, setSaving] = useState(false)
@@ -291,7 +294,7 @@ function McpEditDialog({ original, onClose, onSaved }: McpEditDialogProps): Reac
         originalName: original?.name ?? null,
         name: trimmedName,
         config: parsed as McpServerConfig,
-        agents: AGENT_IDS.filter((id) => agents.has(id))
+        agents: MCP_AGENT_IDS.filter((id) => agents.has(id))
       })
       if (result.warnings.length > 0) toast.warning(result.warnings.join('\n'))
       await onSaved()
@@ -563,7 +566,7 @@ function McpEditDialog({ original, onClose, onSaved }: McpEditDialogProps): Reac
           <fieldset className="flex flex-col gap-1.5">
             <legend className="text-sm font-medium">同步并启用到</legend>
             <div className="flex gap-2">
-              {AGENT_IDS.map((id) => {
+              {MCP_AGENT_IDS.map((id) => {
                 const status = statuses.find((item) => item.id === id)
                 const checked = agents.has(id)
                 return (
@@ -737,17 +740,12 @@ export default function McpPage({ onBack }: { onBack?: () => void }): React.JSX.
     <div className="flex min-h-0 flex-1 flex-col gap-5">
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-y-2">
         <div className="flex items-center gap-3">
-          <Button
-            type="button"
-            variant="outline"
-            size="icon"
-            className="shrink-0 rounded-full"
-            title="返回"
-            aria-label="返回"
+          <TactilePushButton
+            className="size-9 shrink-0"
             onClick={onBack}
-          >
-            <ArrowLeft />
-          </Button>
+            title="返回"
+            ariaLabel="返回"
+          />
           <div>
             <h2 className="text-lg font-semibold">MCP 管理</h2>
             <p className="text-muted-foreground mt-0.5 text-sm">
@@ -760,11 +758,12 @@ export default function McpPage({ onBack }: { onBack?: () => void }): React.JSX.
             type="button"
             variant="outline"
             size="sm"
+            className="px-2"
             title="在资源管理器中打开中央库"
+            aria-label="在资源管理器中打开中央库"
             onClick={() => void window.api.showMcpInFolder()}
           >
             <FolderOpen />
-            打开配置目录
           </Button>
           <Button
             type="button"
@@ -869,37 +868,41 @@ export default function McpPage({ onBack }: { onBack?: () => void }): React.JSX.
                   className="flex shrink-0 items-center gap-4"
                   aria-label={`${server.name} Agent 启用状态`}
                 >
-                  {agentOrder.map((agentId) => {
-                    const status = statuses.find((item) => item.id === agentId)
-                    const enabled = server.agents.includes(agentId)
-                    const key = `${server.name}/${agentId}`
-                    const busy = toggling === key
-                    const targetError = targetErrorFor(agentId)
-                    return (
-                      <div
-                        key={agentId}
-                        className="flex items-center gap-1.5"
-                        title={
-                          targetError
-                            ? `${status?.label ?? agentId} 配置读取失败：${targetError.message}`
-                            : `${enabled ? '停用' : '启用到'} ${status?.label ?? agentId}（${
-                                agentId === 'omp'
-                                  ? 'OMP 停用加入 disabledServers，定义保留'
-                                  : 'Pi 停用将从其配置移除定义，启用时按中央库内容回写'
-                              }）`
-                        }
-                      >
-                        <AgentIcon agent={agentId} className="size-4.5" />
-                        <Switch
-                          checked={enabled}
-                          disabled={busy || Boolean(targetError)}
-                          aria-label={`${enabled ? '停用' : '启用到'} ${status?.label ?? agentId}`}
-                          aria-describedby={rowErrors[key] ? `${key}-error` : undefined}
-                          onCheckedChange={(checked) => void handleToggle(server, agentId, checked)}
-                        />
-                      </div>
-                    )
-                  })}
+                  {agentOrder
+                    .filter((id) => id !== 'opencode')
+                    .map((agentId) => {
+                      const status = statuses.find((item) => item.id === agentId)
+                      const enabled = server.agents.includes(agentId)
+                      const key = `${server.name}/${agentId}`
+                      const busy = toggling === key
+                      const targetError = targetErrorFor(agentId)
+                      return (
+                        <div
+                          key={agentId}
+                          className="flex items-center gap-1.5"
+                          title={
+                            targetError
+                              ? `${status?.label ?? agentId} 配置读取失败：${targetError.message}`
+                              : `${enabled ? '停用' : '启用到'} ${status?.label ?? agentId}（${
+                                  agentId === 'omp'
+                                    ? 'OMP 停用加入 disabledServers，定义保留'
+                                    : 'Pi 停用将从其配置移除定义，启用时按中央库内容回写'
+                                }）`
+                          }
+                        >
+                          <AgentIcon agent={agentId} className="size-4.5" />
+                          <Switch
+                            checked={enabled}
+                            disabled={busy || Boolean(targetError)}
+                            aria-label={`${enabled ? '停用' : '启用到'} ${status?.label ?? agentId}`}
+                            aria-describedby={rowErrors[key] ? `${key}-error` : undefined}
+                            onCheckedChange={(checked) =>
+                              void handleToggle(server, agentId, checked)
+                            }
+                          />
+                        </div>
+                      )
+                    })}
                 </div>
 
                 <div className="flex shrink-0 gap-1">

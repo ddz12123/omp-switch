@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { FileCode, FolderOpen, Loader2, RefreshCw, RotateCcw, Save } from 'lucide-react'
+import { FolderOpen, Loader2, RefreshCw, RotateCcw, Save, SquarePen } from 'lucide-react'
 import { toast } from 'sonner'
 import type { ConfigFieldsResult } from '@shared/types'
 import { errorMessage, useApp } from '../stores/app'
@@ -91,16 +91,16 @@ export default function ConfigPage(): React.JSX.Element {
       {/* 顶部固定：标题 + 操作按钮 + 文件路径 */}
       <div className="shrink-0">
         <div className="flex flex-wrap items-center justify-between gap-y-2">
-          <h2 className="text-lg font-semibold">
-            全局配置
-            <span className="text-muted-foreground ml-2 text-sm font-normal">
-              表单化编辑高频配置项，未覆盖字段请用「原始编辑」
-            </span>
-          </h2>
+          <h2 className="text-lg font-semibold">全局配置</h2>
           <div className="flex gap-2">
-            <Button variant="outline" onClick={() => setRawOpen(true)}>
-              <FileCode />
-              编辑配置文件
+            <Button
+              variant="outline"
+              size="icon"
+              title="编辑配置文件"
+              aria-label="编辑配置文件"
+              onClick={() => setRawOpen(true)}
+            >
+              <SquarePen />
             </Button>
             <Button variant="outline" onClick={() => void load()}>
               <RefreshCw />

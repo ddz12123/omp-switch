@@ -1,43 +1,64 @@
 # omp-switch
 
-> 面向 [pi](https://pi.dev) 与 [omp（Oh My Pi）](https://omp.sh) 两个 CLI 编码 Agent 的可视化配置管理器。
+> 面向 [pi](https://pi.dev)、[omp（Oh My Pi）](https://omp.sh) 与 [OpenCode](https://opencode.ai) 三款 CLI 编码 Agent 的可视化配置管理器。
 
-`omp-switch` 是一个跨平台桌面应用，把 pi / omp 散落在 `~/.pi/agent` 与 `~/.omp/agent` 下的
-供应商、模型角色、Skills、MCP、会话等配置集中到一个界面里管理，免去手动编辑 JSON / YAML 的麻烦。
-所有写回都会**原样保留未知字段**，不会破坏 CLI 自己维护的其它设置。
+`omp-switch` 是一个跨平台桌面应用，把各 Agent 散落在配置目录下的供应商、默认模型、全局配置、
+Skills、MCP、会话等集中到一个界面里管理，免去手动编辑 JSON / YAML / TOML 的麻烦。
+所有写回都会**原样保留未知字段与注释**，不会破坏 CLI 自己维护的其它设置，也不会碰各 CLI 的登录凭据。
 
 ## ✨ 功能特性
 
-- **双 Agent 管理** — 在同一界面切换管理 pi 和 omp，各自的配置文件路径自动探测。
-- **供应商（Providers）** — 增删改各供应商及模型；支持 omp 全部 11 种 API 类型
-  （`openai-responses` / `openai-completions` / `openai-codex-responses` /
-  `azure-openai-responses` / `anthropic-messages` / `google-generative-ai` / `google-vertex` /
-  `google-gemini-cli` / `bedrock-converse-stream` / `openrouter-decisions` / `typesafe`），
-  可选拉取供应商的远程模型列表。
+- **多 Agent 管理** — 在同一界面切换管理 pi、omp 与 OpenCode，各自的配置文件路径自动探测；
+  主界面顶部 Agent 的显示、隐藏与顺序可在设置页调整（支持拖拽排序）。
+- **供应商（Providers）** — 增删改查各供应商与模型：pi 的 `models.json`、omp 的 `models.yml`、
+  OpenCode 的 `opencode.json(c)`；可按 API 类型配置 baseURL，支持拉取远程模型列表，
+  也可把一个供应商**复制到任意其它 Agent**（重名自动加后缀，官网映射一并迁移）；
+  模型层级支持上下文/输出上限、reasoning、输入类型、成本与各家思考档位配置。
 - **模型切换（Switch）**
-  - pi：设置 `defaultProvider` / `defaultModel` / `defaultThinkingLevel`（单角色）。
-  - omp：管理 `modelRoles` 多角色（default / smol / slow / plan / vision / commit / task / advisor /
-    tiny / memory，以及 image / web / speech / dictation / judge 等按模型种类选型的角色）。
-  - 思考等级支持 `off / minimal / low / medium / high / xhigh / max`（omp 额外支持 `auto`）。
+  - pi：设置默认模型与默认思考等级（单角色）。
+  - omp：管理 `modelRoles` 多角色（default / smol / slow / plan / vision / commit / task /
+    advisor / tiny / memory 等，含按模型种类选型的 image / web / speech / dictation / judge），
+    支持一键批量分配；思考等级支持 `persistent` 与 `auto`（omp 特有）。
+  - OpenCode：设置顶层默认模型（`provider/model`）。
+- **全局配置** — schema 驱动的可视化表单，只收常用、稳定的项（pi 37 项 / omp 74 项 /
+  OpenCode 5 项），其余字段走「原始编辑」；表单刻意不追求全量覆盖，避免 CLI 更新时频繁跟随变更。
 - **OMP Profile** — 本机存在命名 profile（`~/.omp/profiles/<name>/agent`）时可在设置页切换，
   供应商、模型角色、Skills、MCP、会话会一起指向该 profile 的目录。
 - **Skills** — 从 GitHub 仓库或 [skills.sh](https://skills.sh) 浏览、安装、卸载技能；
   中央仓库统一存放，按需以**软链接**（省空间、实时生效）或**文件复制**分发到各 Agent。
-- **Pi 插件（Packages）** — 管理 Pi 全局 npm / Git / 本地 Package；支持启停、更新、卸载，并检查自动发现的本地扩展。
-- **MCP** — 可视化管理 `mcp.json` 中的 MCP Server。
-- **会话（Sessions）** — 浏览、搜索、删除会话；自动汇总多个会话根目录
+- **Pi 插件（Packages）** — 管理 Pi 全局 npm / Git / 本地 Package；支持启停、更新、卸载，
+  并检查自动发现的本地扩展（仅 pi）。
+- **MCP** — 中央库统一管理 MCP Server 定义与启用状态，同步写入各 Agent 的 `mcp.json`（当前支持 pi / omp；
+  OpenCode 的 MCP 在其配置文件内，暂未接入集中管理）。
+- **会话（Sessions）** — 浏览、搜索、删除 pi / omp 会话；自动汇总多个会话根目录
   （CLI 默认目录、omp 命名 profile 目录、`PI_CODING_AGENT_DIR` / `PI_CODING_AGENT_SESSION_DIR`
-  环境变量、pi `settings.json` 里的 `sessionDir`、以及手动添加的目录），内置 Monaco 只读查看原始 JSONL。
+  环境变量、pi `settings.json` 里的 `sessionDir`、以及手动添加的目录），内置结构化阅读与 Monaco 原文查看。
+- **规则文件** — 按 Agent 编辑全局规则（pi / OpenCode 的 `AGENTS.md`，omp 另含 `RULES.md`）。
 - **原始配置编辑** — 内嵌 Monaco 编辑器直接编辑配置文件，保存前做语法校验并自动生成 `.bak` 备份。
-- **系统托盘** — 托盘菜单快速查看/切换当前模型。
-- **主题与体验** — 浅色 / 深色 / 跟随系统；可配置关闭窗口行为（询问 / 最小化到托盘 / 直接退出）。
+- **配置备份** — 一键把各 Agent 的模型/默认模型配置与本应用配置打包为 zip 导出，换机器时一键恢复
+  （恢复前自动备份当前文件）。
+- **系统托盘** — 托盘菜单快速切换任意 Agent 当前角色的默认模型。
+- **主题与体验** — 浅色 / 深色 / 跟随系统；可配置关闭窗口行为（询问 / 最小化到托盘 / 直接退出）；
+  设置页可查看各 CLI 的本地与最新版本状态并复制安装/升级命令。
+
+## 📁 Agent 配置路径
+
+| Agent    | 供应商 / 模型配置                            | 默认模型配置                |
+| -------- | -------------------------------------------- | --------------------------- |
+| pi       | `~/.pi/agent/models.json`                    | `~/.pi/agent/settings.json` |
+| omp      | `~/.omp/agent/models.yml`                    | `~/.omp/agent/config.yml`   |
+| OpenCode | `~/.config/opencode/opencode.json`（同文件） | 同左（顶层 `model` 字段）   |
+
+- omp 命名 profile 下路径为 `~/.omp/profiles/<name>/agent/`；根目录名可用 `PI_CONFIG_DIR` 覆盖。
+- OpenCode 已存在 `opencode.jsonc` 时优先读写它；根目录可用环境变量 `OPENCODE_CONFIG_DIR` 覆盖。
+- 本应用只读写上述配置文件，**不读取或改写任何登录凭据**（如 pi 的 `auth.json`）。
 
 ## 🖥️ 环境要求
 
-- **Node.js** ≥ 22.13，pnpm 11
+- **Node.js** ≥ 22.13，pnpm 12
 - **操作系统**：Windows / macOS / Linux
-- 需要另行安装你要管理的 CLI：[pi](https://pi.dev/docs) 和/或 [omp](https://omp.sh)。
-  本应用只读写它们的配置文件，不会替你安装 CLI。
+- 需要另行安装你要管理的 CLI：[pi](https://pi.dev)、[omp](https://omp.sh) 和/或
+  [OpenCode](https://opencode.ai)。本应用不会替你安装 CLI。
 
 ## 🚀 快速开始
 
@@ -85,43 +106,50 @@ pnpm run build:linux
 - **状态**：Zustand
 - **编辑器**：Monaco Editor
 - **提示**：Sonner
-- **配置解析**：`yaml`（omp 的 YAML 配置写回保真）
+- **配置解析**：`yaml`（omp 的 YAML 配置保真写回）、`jsonc-parser`（OpenCode 配置保真编辑）
 
 ## 📁 项目结构
 
 ```
 src/
 ├── main/            # 主进程：配置读写、IPC、托盘
-│   ├── agents/      # pi / omp 适配器（路径探测、读写、格式保真）
+│   ├── agents/      # pi / omp / opencode 适配器（路径探测、读写、格式保真）
 │   ├── lib/         # 点路径遍历、原子写等公共工具
 │   ├── appConfig.ts # 应用自身配置
 │   ├── sessions.ts  # 会话根目录探测与会话读写
-│   ├── piPlugins.ts   # Pi Packages 与本地扩展管理
-│   ├── mcp.ts       # MCP 配置读写
+│   ├── piPlugins.ts # Pi Packages 与本地扩展管理
+│   ├── mcp.ts       # MCP 中央库与各 Agent 同步
 │   └── ipc.ts       # IPC 通道注册
 ├── preload/         # 预加载：contextBridge 白名单
 ├── renderer/        # 渲染进程：React 界面
-│   └── src/pages/   # Providers / Switch / Skills / MCP / Sessions / Settings
+│   └── src/pages/   # Providers / Switch / Config / Skills / MCP / Sessions / Settings 等
 └── shared/          # 主/渲染共享的类型与工具
 ```
 
 ## 🔖 配置项对齐
 
-「全局配置」页的表单由 `src/main/agents/configSchema.ts` 写死驱动（pi 47 项 / omp 87 项），
-刻意**不做运行时动态拉取**：CLI 一升级就变界面行为，风险和回归面都不可控。
-升级 pi / omp 后按下面的步骤手工对齐：
+「全局配置」页的表单由 `src/main/agents/configSchema.ts` 写死驱动，刻意**只收常用、稳定的项、不做运行时动态拉取**：
+表单字段越少，CLI 更新时要重新核对的面就越小。当前基线（2026-12 核对）：
 
-1. omp：`omp config list --json` 拿权威清单（含 type / 默认值 / 描述，18.8.3 共 537 键）；
-   pi：查 <https://pi.dev/docs/latest/settings> 的 Settings Reference（1.1.x 共 55 个顶层键）。
-2. 对照 `PI_CONFIG_SCHEMA` / `OMP_CONFIG_SCHEMA`：权威清单里已消失的键从表里删掉
-   （继续写只会落一个不生效的死配置，例如 omp 的 `compaction.strategy` 已迁移为
-   `compaction.methodOrder`）；新增的高频键按 `ConfigFieldDef` 补进对应分组。
+- pi：@earendil-works/pi-coding-agent 1.10.0，表单 37 项；
+  权威来源为包内 `schemas/settings.schema.json`（与 <https://pi.dev/schemas/settings.schema.json> 一致）。
+- omp：@oh-my-pi/pi-coding-agent 19.6.1，表单 74 项；
+  权威清单用 `omp config list --json`（698 键，含 type / 默认值 / 描述），枚举取值对照其分发包内注册表定义。
+- OpenCode：@opencode/cli 2.5.1，表单 5 项；
+  权威来源是其配置 schema（<https://opencode.ai/config.json>）的顶层字段。
+
+升级任一 CLI 后按下面的步骤手工对齐：
+
+1. 用上面对应的权威来源重新导出清单（新版本可能改名/删除/新增键）。
+2. 对照表单：已消失的键从表里删掉（继续写只会落一个不生效的死配置）；
+   类型变了（例如布尔改枚举）、枚举增减了选项的，同步改字段类型与选项；
+   新增的键只有在属于常用项时才补进表单，其余留在「原始编辑」可见即可。
 3. `pnpm run check` 通过后发布。
 
 ## 🔒 数据与隐私
 
-- 所有配置都读写你**本机**的 pi / omp 目录，不上传任何数据。
-- 编辑原始配置前会自动生成 `.bak` 备份；写回时保留 CLI 维护的未知字段。
+- 所有配置都读写你**本机**的各 Agent 配置目录，不上传任何数据；不读取、不改写任何登录凭据文件。
+- 写入前经全局串行锁 + 原子替换，并自动生成 `.bak` 备份；写回时保留未知字段与注释格式。
 
 ## 🤝 贡献
 

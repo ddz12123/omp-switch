@@ -22,6 +22,14 @@ import { readTextFile, withConfigLock, writeTextFileSafe } from './lib/fileio'
  * 未知字段都会保留；OMP 额外维护 enabledServers / disabledServers。
  */
 
+/**
+ * 集中同步的目标 Agent。OpenCode 的 MCP 定义在 opencode.json 顶层 mcp 下
+ * （v2 为 mcp.servers，条目格式与 mcpServers 不同），暂不接入，待格式换算适配后再加入。
+ */
+function mcpAdapters(): AgentAdapter[] {
+  return listAdapters().filter((adapter) => adapter.id !== 'opencode')
+}
+
 const STORE_FILE = 'mcp-servers.json'
 const NAME_RE = /^[a-zA-Z0-9_.-]{1,100}$/
 const TRANSPORTS = new Set(['stdio', 'http', 'sse'])
@@ -240,7 +248,7 @@ function validateServerConfig(name: string, config: McpServerConfig): void {
 
 function desiredAgentSet(agents: AgentId[]): Set<AgentId> {
   if (!Array.isArray(agents)) throw new Error('agents 必须是 Agent id 数组')
-  const available = new Set(listAdapters().map((adapter) => adapter.id))
+  const available = new Set(mcpAdapters().map((adapter) => adapter.id))
   const desired = new Set<AgentId>()
   for (const agentId of agents) {
     if (!available.has(agentId)) throw new Error(`未知 Agent: ${String(agentId)}`)
@@ -265,7 +273,7 @@ export async function listMcpServers(): Promise<McpListResult> {
   const agentRoots = new Map<AgentId, McpSnapshot>()
   const targetErrors: McpTargetError[] = []
 
-  for (const adapter of listAdapters()) {
+  for (const adapter of mcpAdapters()) {
     try {
       agentRoots.set(adapter.id, await readMcpFile(adapter.mcpPath))
     } catch (error) {
@@ -277,7 +285,7 @@ export async function listMcpServers(): Promise<McpListResult> {
   // 收集只存在于 agent mcp.json 的服务器（如由 `omp mcp add` / 手工编辑添加），
   // UI 展示并可一键收编进中央库
   const unmanagedAgents = new Map<string, AgentId[]>()
-  for (const adapter of listAdapters()) {
+  for (const adapter of mcpAdapters()) {
     const snapshot = agentRoots.get(adapter.id)
     if (!snapshot) continue
     for (const name of Object.keys(serversOf(snapshot.root, snapshot.path))) {
@@ -299,7 +307,7 @@ export async function listMcpServers(): Promise<McpListResult> {
     .map(([name, config]) => ({
       name,
       config,
-      agents: listAdapters()
+      agents: mcpAdapters()
         .filter((adapter) => {
           const snapshot = agentRoots.get(adapter.id)
           if (!snapshot) return false
@@ -340,7 +348,7 @@ export async function saveMcpServer(request: McpSaveRequest): Promise<McpWriteRe
     const plans: McpWritePlan[] = [{ snapshot: storeSnapshot, root: storeRoot }]
 
     // 写入前先读取并校验各目标；损坏的目标跳过（不阻塞其它健康目标），在结果里警告
-    for (const adapter of listAdapters()) {
+    for (const adapter of mcpAdapters()) {
       let snapshot: McpSnapshot
       try {
         snapshot = await readMcpFile(adapter.mcpPath)
@@ -398,7 +406,7 @@ export async function deleteMcpServer(name: string): Promise<McpWriteResult> {
     setServers(storeRoot, storeServers)
     const plans: McpWritePlan[] = [{ snapshot: storeSnapshot, root: storeRoot }]
 
-    for (const adapter of listAdapters()) {
+    for (const adapter of mcpAdapters()) {
       let snapshot: McpSnapshot
       try {
         snapshot = await readMcpFile(adapter.mcpPath)

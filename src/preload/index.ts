@@ -52,6 +52,7 @@ const api: PreloadApi = {
     ipcRenderer.on('pi-plugins:operation', listener)
     return () => ipcRenderer.removeListener('pi-plugins:operation', listener)
   },
+  skillsDir: () => ipcRenderer.invoke('skills:dir'),
   listSkills: () => ipcRenderer.invoke('skills:list'),
   setSkillSync: (dir, agentId, enabled) => ipcRenderer.invoke('skills:sync', dir, agentId, enabled),
   deleteSkill: (dir) => ipcRenderer.invoke('skills:delete', dir),

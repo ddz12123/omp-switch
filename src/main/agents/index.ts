@@ -2,13 +2,16 @@ import type { AgentId, AgentStatus, OmpProfileInfo } from '../../shared/types'
 import type { AgentAdapter } from './types'
 import { PiAdapter } from './pi'
 import { OmpAdapter } from './omp'
+import { OpenCodeAdapter } from './opencode'
 
 const pi = new PiAdapter()
 const omp = new OmpAdapter()
+const opencode = new OpenCodeAdapter()
 
 const adapters: Record<AgentId, AgentAdapter> = {
   pi,
-  omp
+  omp,
+  opencode
 }
 
 export function getAdapter(id: AgentId): AgentAdapter {

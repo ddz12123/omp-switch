@@ -1,9 +1,10 @@
 import type { ConfigFieldDef } from '../../shared/types'
 
 /**
- * pi 与 omp 同名、同义、同可选值的配置字段。
- * 两个 CLI 同源（都基于 pi-coding-agent），这些键的语义完全一致，
- * 抽出来避免两张表各自维护一份导致升级时只改一边。
+ * pi 与 omp 共用的配置字段（键名一致、语义一致）。
+ * 两个 CLI 同源（都基于 pi-coding-agent），抽出来避免两张表各自维护一份。
+ * 例外：会话树筛选（treeFilterMode）两边可选值已分叉，
+ * omp 用 OMP_TREE_FILTER_MODE_FIELD 单独定义，不在此共用。
  */
 
 /** 队列消息投递方式 */
@@ -22,6 +23,19 @@ export const FOLLOW_UP_MODE_FIELD: ConfigFieldDef = {
   type: 'select',
   label: '追加消息投递',
   options: ['all', 'one-at-a-time'],
+  allowCustom: true
+}
+
+/**
+ * omp 的会话树默认筛选。取值/默认值已与 pi 分叉（OMP 19.x）：
+ * omp 多一个 branches 且默认就是 branches；pi 没有 branches、默认 default。
+ * 两边不可共用同一份选项，故单独定义。
+ */
+export const OMP_TREE_FILTER_MODE_FIELD: ConfigFieldDef = {
+  key: 'treeFilterMode',
+  type: 'select',
+  label: '会话树默认筛选',
+  options: ['branches', 'default', 'no-tools', 'user-only', 'labeled-only', 'all'],
   allowCustom: true
 }
 

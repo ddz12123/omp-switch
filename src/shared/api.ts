@@ -122,6 +122,8 @@ export interface PreloadApi {
   showPiPluginsConfig(): Promise<void>
   /** 订阅 Pi 包管理命令的实时状态和输出。 */
   onPiPluginOperation(callback: (event: PiPluginOperationEvent) => void): () => void
+  /** 中央技能仓库目录（只解析路径，不扫描内容；供启动时惰性展示目录用） */
+  skillsDir(): Promise<string>
   /** 列出中央仓库里的技能及各自已同步到的 Agent */
   listSkills(): Promise<SkillsListResult>
   /** 同步 / 取消同步某技能；取消时目标目录与中央库不一致会保留并返回 kept=true */

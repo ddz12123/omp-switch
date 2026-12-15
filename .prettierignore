@@ -4,3 +4,9 @@ pnpm-lock.yaml
 LICENSE.md
 tsconfig.json
 tsconfig.*.json
+# vendored 上游源码（liquid-glass，MIT，含其 LICENSE），保持原样不格式化
+src/renderer/src/components/liquid-glass
+src/renderer/src/components/leibox
+# 本机 Agent 工具目录（与 .gitignore 一致）
+.agents
+.claude

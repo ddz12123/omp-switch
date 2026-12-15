@@ -1,9 +1,10 @@
 import { useMemo, useState } from 'react'
-import { FileCode, FolderOpen, Plus, Trash2, Wand2 } from 'lucide-react'
+import { FolderOpen, Plus, SquarePen, Trash2, Wand2 } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   OMP_KNOWN_ROLES,
   OMP_ROLE_DESCRIPTIONS,
+  type AgentId,
   type ModelOption,
   type RoleAssignment
 } from '@shared/types'
@@ -26,6 +27,13 @@ import {
 
 /** Radix Select 不允许空字符串 value，用哨兵值表示「无思考等级」 */
 const EFFORT_NONE = '__none__'
+
+/** 各 Agent 默认模型配置文件的短路径（页头说明用；完整路径在状态里可点开） */
+const SWITCH_FILE_LABEL: Record<AgentId, string> = {
+  pi: '~/.pi/agent/settings.json',
+  omp: '~/.omp/agent/config.yml',
+  opencode: '~/.config/opencode/opencode.json(c)'
+}
 
 export default function SwitchPage(): React.JSX.Element {
   const { agent, statuses, providers, switchState, saveSwitch, reload } = useApp()
@@ -167,22 +175,24 @@ export default function SwitchPage(): React.JSX.Element {
           onValueChange={(v) => handleModelChange(role, v)}
         />
 
-        <Select
-          value={assignment.effort ?? EFFORT_NONE}
-          onValueChange={(v) => handleEffortChange(role, v)}
-        >
-          <SelectTrigger className="w-32 shrink-0 text-sm">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value={EFFORT_NONE}>无</SelectItem>
-            {effortLevels.map((level) => (
-              <SelectItem key={level} value={level}>
-                {level}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        {effortLevels.length > 0 && (
+          <Select
+            value={assignment.effort ?? EFFORT_NONE}
+            onValueChange={(v) => handleEffortChange(role, v)}
+          >
+            <SelectTrigger className="w-32 shrink-0 text-sm">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={EFFORT_NONE}>无</SelectItem>
+              {effortLevels.map((level) => (
+                <SelectItem key={level} value={level}>
+                  {level}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
 
         {multiRole && role !== 'default' ? (
           <Button
@@ -208,21 +218,28 @@ export default function SwitchPage(): React.JSX.Element {
           模型切换
           <span className="text-muted-foreground ml-2 text-sm font-normal">
             {multiRole
-              ? '按角色分配模型，写入 ~/.omp/agent/config.yml'
-              : '默认模型，写入 ~/.pi/agent/settings.json'}
+              ? `按角色分配模型，写入 ${SWITCH_FILE_LABEL[agent]}`
+              : `默认模型，写入 ${SWITCH_FILE_LABEL[agent]}`}
           </span>
         </h2>
         <div className="flex gap-2">
           <Button
             variant="outline"
+            size="icon"
+            title="打开配置目录"
+            aria-label="打开配置目录"
             onClick={() => void window.api.showConfigInFolder(agent, 'switch')}
           >
             <FolderOpen />
-            打开配置目录
           </Button>
-          <Button variant="outline" onClick={() => setRawOpen(true)}>
-            <FileCode />
-            编辑配置文件
+          <Button
+            variant="outline"
+            size="icon"
+            title="编辑配置文件"
+            aria-label="编辑配置文件"
+            onClick={() => setRawOpen(true)}
+          >
+            <SquarePen />
           </Button>
           {multiRole ? (
             <>

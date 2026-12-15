@@ -1,27 +1,54 @@
-import * as React from 'react'
-import * as SwitchPrimitive from '@radix-ui/react-switch'
+import type { JSX } from 'react'
+import { Switch as GlassSwitch } from '../liquid-glass/controls/Switch'
 import { cn } from '../../lib/utils'
 
+/**
+ * 开关（玻璃实现，Liquid Glass 上游 MIT 源码，见 ../liquid-glass/LICENSE）。
+ * 对外保持原 Radix Switch 的调用接口（checked / onCheckedChange / aria-label），
+ * 内部换成上游玻璃开关；size 默认 sm 与原 18px 高的行高更匹配。
+ */
+type SwitchOwnProps = {
+  checked?: boolean
+  defaultChecked?: boolean
+  onCheckedChange?: (checked: boolean) => void
+  disabled?: boolean
+  size?: 'sm' | 'md' | 'lg'
+  className?: string
+  title?: string
+  id?: string
+  name?: string
+  'aria-label'?: string
+  [key: `data-${string}`]: unknown
+}
+
 function Switch({
+  checked,
+  defaultChecked,
+  onCheckedChange,
+  disabled,
+  size = 'sm',
   className,
-  ...props
-}: React.ComponentProps<typeof SwitchPrimitive.Root>): React.JSX.Element {
+  title,
+  name,
+  'aria-label': ariaLabel,
+  ...rest
+}: SwitchOwnProps): JSX.Element {
   return (
-    <SwitchPrimitive.Root
-      data-slot="switch"
-      className={cn(
-        'peer data-[state=checked]:bg-primary data-[state=unchecked]:bg-input focus-visible:border-ring focus-visible:ring-ring/50 dark:data-[state=unchecked]:bg-input/80 inline-flex h-[1.15rem] w-8 shrink-0 items-center rounded-full border border-transparent shadow-xs transition-all outline-none focus-visible:ring-[3px] disabled:cursor-not-allowed disabled:opacity-50',
-        className
-      )}
-      {...props}
+    <span
+      className={cn('inline-flex items-center leading-none', className)}
+      title={title}
+      {...rest}
     >
-      <SwitchPrimitive.Thumb
-        data-slot="switch-thumb"
-        className={cn(
-          'bg-background dark:data-[state=unchecked]:bg-foreground dark:data-[state=checked]:bg-primary-foreground pointer-events-none block size-4 rounded-full ring-0 transition-transform data-[state=checked]:translate-x-[calc(100%-2px)] data-[state=unchecked]:translate-x-0'
-        )}
+      <GlassSwitch
+        label=""
+        size={size}
+        checked={checked ?? defaultChecked}
+        onChange={onCheckedChange}
+        disabled={disabled}
+        aria-label={ariaLabel}
+        name={name}
       />
-    </SwitchPrimitive.Root>
+    </span>
   )
 }
 

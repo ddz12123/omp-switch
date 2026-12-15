@@ -4,7 +4,7 @@ import { EFFORT_LEVELS, OMP_EFFORT_LEVELS, type AgentId, type RoleAssignment } f
  * 解析 `Provider/model:effort` 三段式引用（effort 可选）。
  * 无法解析时返回 provider 为空串、model 存原文的兜底值，保证写回不丢原始内容。
  *
- * effortLevels 决定哪些后缀被当作思考等级：pi 只有 7 档，omp 额外支持 `auto`。
+ * effortLevels 决定哪些后缀被当作思考等级：pi 只有 7 档，omp 额外支持 `persistent` 与 `auto`。
  */
 export function parseModelRef(
   ref: string,
@@ -32,10 +32,12 @@ export function parseModelRef(
 
 /**
  * 某个 agent 支持的思考等级（用于解析 modelRef 与「模型切换」页下拉）。
- * pi 只有 7 档；omp 额外支持 auto。
+ * pi 只有 7 档；omp 额外支持 persistent 与 auto。
  */
 export function effortLevelsFor(agent: AgentId): readonly string[] {
-  return agent === 'omp' ? OMP_EFFORT_LEVELS : EFFORT_LEVELS
+  if (agent === 'omp') return OMP_EFFORT_LEVELS
+  if (agent === 'opencode') return [] // OpenCode 无全局思考等级概念（每模型 variants），切换页不展示等级选择
+  return EFFORT_LEVELS
 }
 
 export function formatModelRef(a: RoleAssignment): string {

@@ -1,5 +1,4 @@
 import type { AgentId, ModelDef, Provider } from '@shared/types'
-import { AGENT_IDS } from '@shared/types'
 
 /**
  * 供应商跨 Agent 复制（pi ⇄ omp）。
@@ -12,7 +11,7 @@ import { AGENT_IDS } from '@shared/types'
  * 搬过去反而可能让对方配置对不上。
  */
 
-export const AGENT_LABEL: Record<AgentId, string> = { pi: 'Pi', omp: 'OMP' }
+export const AGENT_LABEL: Record<AgentId, string> = { pi: 'Pi', omp: 'OMP', opencode: 'OpenCode' }
 
 export function agentLabel(id: AgentId): string {
   return AGENT_LABEL[id]
@@ -49,9 +48,14 @@ function cloneModels(models: ModelDef[]): ModelDef[] {
     })
 }
 
-/** 另一个 Agent（当前只支持 pi ⇄ omp 互转） */
+/**
+ * 复制供应商的目标 Agent（固定配对，弹框单目标确认）：pi ⇄ omp 互转，
+ * OpenCode 与 omp 互转（格式换算由目标侧适配器负责，见 opencode 适配器的 api→npm 映射）。
+ */
+const OTHER_AGENT: Record<AgentId, AgentId> = { pi: 'omp', omp: 'pi', opencode: 'omp' }
+
 export function otherAgentOf(agent: AgentId): AgentId {
-  return AGENT_IDS.find((id) => id !== agent) ?? agent
+  return OTHER_AGENT[agent]
 }
 
 /**

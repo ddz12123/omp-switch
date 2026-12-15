@@ -328,7 +328,7 @@ export const useApp = create<AppState>((set, get) => ({
   ensureSkillsDir: async () => {
     if (get().skillsDir) return
     try {
-      const { dir } = await window.api.listSkills()
+      const dir = await window.api.skillsDir()
       set({ skillsDir: dir })
     } catch {
       // 目录解析失败不打扰用户，进入 Skills 页时会再报具体错误

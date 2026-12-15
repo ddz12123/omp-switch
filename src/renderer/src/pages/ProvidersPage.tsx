@@ -2,7 +2,7 @@ import { useState } from 'react'
 import {
   Copy,
   ExternalLink,
-  FileCode,
+  SquarePen,
   FolderOpen,
   Pencil,
   Play,
@@ -10,11 +10,10 @@ import {
   Send,
   Trash2
 } from 'lucide-react'
-import type { Provider } from '@shared/types'
+import { AGENT_IDS, type AgentId, type Provider } from '@shared/types'
 import { toast } from 'sonner'
 import { useApp } from '../stores/app'
 import { getWebsite, removeWebsite, setWebsite } from '../lib/websites'
-import { agentLabel, otherAgentOf, uniqueName } from '../lib/providerTransfer'
 import { cn } from '../lib/utils'
 import { Button } from '../components/ui/button'
 import { Badge } from '../components/ui/badge'
@@ -45,8 +44,8 @@ export default function ProvidersPage(): React.JSX.Element {
   const [rawOpen, setRawOpen] = useState(false)
   /** 待「复制到其他 Agent」的供应商名（非 null 时显示确认框） */
   const [transferName, setTransferName] = useState<string | null>(null)
-  /** 目标侧最终使用的名字（重名时自动加 -copy 后缀），确认框展示用 */
-  const [resolvedName, setResolvedName] = useState('')
+  /** 各目标 Agent 已有的供应商名（打开复制弹框时一次取齐），供弹框内切换目标时实时算重名 */
+  const [targetNames, setTargetNames] = useState<Partial<Record<AgentId, string[]>>>({})
 
   const providerNames = Object.keys(providers)
 
@@ -186,24 +185,27 @@ export default function ProvidersPage(): React.JSX.Element {
     return true
   }
 
-  /** 另一个 Agent（pi ⇄ omp 互为唯一目标） */
-  const otherAgent = otherAgentOf(agent)
-
-  /** 点「复制到其他 Agent」：先算好目标侧名字（重名加后缀），供确认框预览 */
+  /**
+   * 点「复制到其他 Agent」：一次取齐其余 Agent 的供应商名，
+   * 供弹框内切换目标时实时算重名（某侧读不到就按无重名预览，store 写入时还会再算一次，不会覆盖已有配置）
+   */
   const openTransfer = async (name: string): Promise<void> => {
-    let taken: string[] = []
-    try {
-      taken = Object.keys(await window.api.readProviders(otherAgent))
-    } catch {
-      // 读不到就按原名走，store 里写入时还会再算一次，不会覆盖已有配置
-    }
-    setResolvedName(uniqueName(name, taken))
+    const entries = await Promise.all(
+      AGENT_IDS.filter((id) => id !== agent).map(async (id) => {
+        try {
+          return [id, Object.keys(await window.api.readProviders(id))] as const
+        } catch {
+          return [id, []] as const
+        }
+      })
+    )
+    setTargetNames(Object.fromEntries(entries))
     setTransferName(name)
   }
 
-  /** 执行复制并关闭确认框 */
-  const confirmTransfer = async (name: string): Promise<void> => {
-    const ok = await importProvider(otherAgent, name)
+  /** 执行复制到所选目标 Agent 并关闭确认框 */
+  const confirmTransfer = async (name: string, target: AgentId): Promise<void> => {
+    const ok = await importProvider(target, name)
     if (ok) setTransferName(null)
   }
 
@@ -219,14 +221,21 @@ export default function ProvidersPage(): React.JSX.Element {
         <div className="flex gap-2">
           <Button
             variant="outline"
+            size="icon"
+            title="打开配置目录"
+            aria-label="打开配置目录"
             onClick={() => void window.api.showConfigInFolder(agent, 'providers')}
           >
             <FolderOpen />
-            打开配置目录
           </Button>
-          <Button variant="outline" onClick={() => setRawOpen(true)}>
-            <FileCode />
-            编辑配置文件
+          <Button
+            variant="outline"
+            size="icon"
+            title="编辑配置文件"
+            aria-label="编辑配置文件"
+            onClick={() => setRawOpen(true)}
+          >
+            <SquarePen />
           </Button>
           <Button onClick={openCreate}>
             <Plus />
@@ -345,8 +354,8 @@ export default function ProvidersPage(): React.JSX.Element {
                     variant="ghost"
                     size="icon"
                     className="text-muted-foreground hover:text-foreground size-8"
-                    title={`复制到 ${agentLabel(otherAgent)}`}
-                    aria-label={`复制供应商 ${name} 到 ${agentLabel(otherAgent)}`}
+                    title="复制到其他 Agent"
+                    aria-label={`复制供应商 ${name} 到其他 Agent`}
                     onClick={() => void openTransfer(name)}
                   >
                     <Send />
@@ -398,8 +407,8 @@ export default function ProvidersPage(): React.JSX.Element {
           name={transferName}
           provider={providers[transferName]}
           website={getWebsite(agent, transferName)}
-          resolvedName={resolvedName}
-          onCopy={() => confirmTransfer(transferName)}
+          targetNames={targetNames}
+          onCopy={(target) => void confirmTransfer(transferName, target)}
           onClose={() => setTransferName(null)}
         />
       )}

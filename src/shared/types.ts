@@ -3,9 +3,26 @@
  * Provider / ModelDef 均带索引签名：未知字段原样保留，写回时不丢数据。
  */
 
-export type AgentId = 'pi' | 'omp'
+export type AgentId = 'pi' | 'omp' | 'opencode'
 
-export const AGENT_IDS: AgentId[] = ['pi', 'omp']
+export const AGENT_IDS: AgentId[] = ['pi', 'omp', 'opencode']
+
+/** OpenCode 自定义供应商支持的 AI SDK 包（表单下拉候选，也是 app api 字段直通 npm 的白名单） */
+export const OPENCODE_NPM_PACKAGES = [
+  '@ai-sdk/openai',
+  '@ai-sdk/openai-compatible',
+  '@ai-sdk/anthropic',
+  '@ai-sdk/amazon-bedrock',
+  '@ai-sdk/google',
+  '@ai-sdk/google-vertex',
+  '@ai-sdk/azure',
+  '@ai-sdk/mistral',
+  '@ai-sdk/deepseek',
+  '@ai-sdk/groq',
+  '@ai-sdk/xai',
+  '@ai-sdk/cohere',
+  '@openrouter/ai-sdk-provider'
+] as const
 
 export interface ModelCost {
   input?: number
@@ -200,6 +217,10 @@ export interface ConfigFieldDef {
   allowCustom?: boolean
   /** 空值时占位提示 */
   placeholder?: string
+  /** number 类型的取值下界；与上游 schema 的约束一致时填写（如 pi compaction 类字段最小 0） */
+  min?: number
+  /** number 输入框步长；整数类字段设 1 */
+  step?: number
   /** 依赖的父字段 key：父字段为 true 时才允许配置（如 shellPath 依赖 bash.enabled） */
   enabledWhen?: string
 }
@@ -644,8 +665,14 @@ export interface SkillUpdateCheckResult {
   failed: Array<{ repo: string; message: string }>
 }
 
-/** omp 额外支持 auto：由模型能力自动裁定思考深度（见 omp CLI_THINKING_LEVELS） */
-export const OMP_EFFORT_LEVELS = [...EFFORT_LEVELS, 'auto'] as const
+/**
+ * omp 在 pi 7 档之外额外支持的思考等级（OMP 19.x 核对，见 thinking/levels 的 THINKING_EFFORTS）：
+ * - persistent：长时运行模式，永不按深度推断，只能显式选择；
+ * - auto：由模型能力自动裁定思考深度。
+ * defaultThinkingLevel 的官方枚举只有 minimal..max + persistent + auto，不含 off
+ * （off 仅在角色后缀 Provider/model:off 里被解析器接受），表单侧使用时需过滤 off。
+ */
+export const OMP_EFFORT_LEVELS = [...EFFORT_LEVELS, 'persistent', 'auto'] as const
 
 /**
  * omp 内置模型角色（omp 18.x）。

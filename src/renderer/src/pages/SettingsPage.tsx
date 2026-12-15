@@ -1,9 +1,18 @@
-import { useEffect, useCallback, useRef, useState } from 'react'
+import {
+  useEffect,
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+  type PointerEvent
+} from 'react'
 import {
   AlertCircle,
-  ArrowLeft,
   Check,
   CheckCircle2,
+  ChevronDown,
   Copy,
   Download,
   ExternalLink,
@@ -28,6 +37,8 @@ import {
   Wrench
 } from 'lucide-react'
 import { toast } from 'sonner'
+import { GlassTabs } from '@renderer/components/liquid-glass/glass-tabs'
+import { TactilePushButton } from '@renderer/components/leibox/tactile-push-button/TactilePushButton'
 import type {
   AgentId,
   CliVersionInfo,
@@ -314,29 +325,160 @@ export default function SettingsPage({ onBack }: { onBack?: () => void }): React
     }
   }
 
-  // 拖拽排序：拖动中用本地预览顺序实时换位，松手才提交持久化
-  const [dragging, setDragging] = useState<AgentId | null>(null)
-  const [previewOrder, setPreviewOrder] = useState<AgentId[] | null>(null)
-  const displayOrder = previewOrder ?? agentOrder
+  // 拖拽排序（Pointer Events 自绘，替代 HTML5 原生拖拽的跟手差/跳变）：
+  // - 手柄 pointerdown 后 setPointerCapture 全程跟踪，拖动行 1:1 跟随指针（尊重抓点偏移），微缩放+阴影抬起；
+  // - 其余行按目标槽位以 transform 补位（FLIP），200ms ease-fluid 过渡，移动可中断；
+  // - 松手按近 100ms 指针速度投影落点选槽位，行从当前呈现位置动画归位后再提交顺序；
+  // - 4px 阈值防误触；手柄同时是可聚焦按钮，方向键可直接排序（无障碍替代路径）。
+  const [dragId, setDragId] = useState<AgentId | null>(null)
+  const [dragDelta, setDragDelta] = useState(0)
+  const [dragTarget, setDragTarget] = useState(0)
+  const [dragStep, setDragStep] = useState(0)
+  const [settling, setSettling] = useState<{ id: AgentId; from: number; animate: boolean } | null>(
+    null
+  )
+  const dragRef = useRef<{
+    id: AgentId
+    startY: number
+    sourceIndex: number
+    rowTop: number
+    rowHeight: number
+    firstCenter: number
+    step: number
+    active: boolean
+    samples: Array<{ t: number; y: number }>
+  } | null>(null)
+  const rowRefs = useRef(new Map<AgentId, HTMLDivElement>())
+  const prefersReducedMotion = useMemo(
+    () => window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+    []
+  )
+  const dragTransition = prefersReducedMotion ? 'none' : 'transform 200ms var(--ease-fluid)'
   const visibleCount = agentOrder.filter((id) => !hiddenAgents.includes(id)).length
 
-  const handleDragOver = (target: AgentId): void => {
-    if (!dragging || dragging === target) return
-    const order = [...(previewOrder ?? agentOrder)]
-    const from = order.indexOf(dragging)
-    const to = order.indexOf(target)
-    if (from < 0 || to < 0) return
-    order.splice(from, 1)
-    order.splice(to, 0, dragging)
-    setPreviewOrder(order)
+  /** 按当前拖拽/归位状态算一行样式：拖动行跟随指针，归位行播放入场过渡，其余行按落点补位 */
+  const rowDragStyle = (id: AgentId, index: number): CSSProperties => {
+    if (settling?.id === id) {
+      return {
+        transform: `translateY(${settling.from}px)`,
+        transition: settling.animate ? dragTransition : 'none',
+        zIndex: 20
+      }
+    }
+    if (!dragId) return {}
+    if (id === dragId) {
+      return {
+        transform: `translateY(${dragDelta}px)${prefersReducedMotion ? '' : ' scale(1.02)'}`,
+        zIndex: 30
+      }
+    }
+    const sourceIndex = agentOrder.indexOf(dragId)
+    let shift = 0
+    if (dragTarget > sourceIndex && index > sourceIndex && index <= dragTarget) shift = -dragStep
+    else if (dragTarget < sourceIndex && index < sourceIndex && index >= dragTarget)
+      shift = dragStep
+    return { transform: shift ? `translateY(${shift}px)` : undefined, transition: dragTransition }
   }
 
-  const handleDragEnd = (): void => {
-    if (previewOrder && previewOrder.join() !== agentOrder.join()) {
-      setAgentOrder(previewOrder)
+  const handleDragPointerDown = (id: AgentId, e: PointerEvent<HTMLButtonElement>): void => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return
+    const rects = agentOrder
+      .map((a) => rowRefs.current.get(a)?.getBoundingClientRect())
+      .filter((r): r is DOMRect => !!r)
+    if (rects.length === 0) return
+    const sourceIndex = agentOrder.indexOf(id)
+    const step = rects.length > 1 ? rects[1].top - rects[0].top : rects[0].height
+    dragRef.current = {
+      id,
+      startY: e.clientY,
+      sourceIndex,
+      rowTop: rects[sourceIndex].top,
+      rowHeight: rects[sourceIndex].height,
+      firstCenter: rects[0].top + rects[0].height / 2,
+      step,
+      active: false,
+      samples: [{ t: e.timeStamp, y: e.clientY }]
     }
-    setDragging(null)
-    setPreviewOrder(null)
+    setDragStep(step)
+    setDragTarget(sourceIndex)
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId)
+    } catch {
+      // 指针已释放时忽略，move/up 仍可能在元素上继续触发
+    }
+  }
+
+  const handleDragPointerMove = (id: AgentId, e: PointerEvent<HTMLButtonElement>): void => {
+    const d = dragRef.current
+    if (!d || d.id !== id) return
+    if (!d.active) {
+      if (Math.abs(e.clientY - d.startY) < 4) return
+      d.active = true
+      setDragId(id)
+    }
+    const now = e.timeStamp
+    d.samples.push({ t: now, y: e.clientY })
+    while (d.samples.length > 2 && now - d.samples[0].t > 160) d.samples.shift()
+    const delta = e.clientY - d.startY
+    setDragDelta(delta)
+    const center = d.rowTop + delta + d.rowHeight / 2
+    const target = Math.min(
+      agentOrder.length - 1,
+      Math.max(0, Math.round((center - d.firstCenter) / d.step))
+    )
+    setDragTarget(target)
+  }
+
+  /** 松手/取消：按速度投影（约 160ms 前瞻）选落点槽位；cancel 时回到源槽位 */
+  const finishDrag = (commit: boolean, endTime: number): void => {
+    const d = dragRef.current
+    dragRef.current = null
+    if (!d || !d.active) {
+      setDragId(null)
+      setDragDelta(0)
+      return
+    }
+    const now = endTime
+    const recent = d.samples.filter((s) => now - s.t <= 120)
+    const first = recent[0] ?? d.samples[0]
+    const last = d.samples[d.samples.length - 1]
+    const velocity =
+      last && first && last.t > first.t ? ((last.y - first.y) / (last.t - first.t)) * 1000 : 0
+    const projectedCenter = d.rowTop + dragDelta + d.rowHeight / 2 + (commit ? velocity * 0.16 : 0)
+    const target = commit
+      ? Math.min(
+          agentOrder.length - 1,
+          Math.max(0, Math.round((projectedCenter - d.firstCenter) / d.step))
+        )
+      : d.sourceIndex
+    const from = dragDelta - (target - d.sourceIndex) * d.step
+    setDragId(null)
+    setDragDelta(0)
+    if (commit && target !== d.sourceIndex) {
+      const next = [...agentOrder]
+      next.splice(d.sourceIndex, 1)
+      next.splice(target, 0, d.id)
+      setAgentOrder(next)
+    }
+    // 先以无过渡落到归位起点（提交后行已在目标槽），下一帧再播放入场过渡到 0
+    setSettling({ id: d.id, from, animate: false })
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => setSettling((s) => (s ? { ...s, from: 0, animate: true } : s)))
+    )
+    window.setTimeout(() => setSettling(null), prefersReducedMotion ? 0 : 240)
+  }
+
+  /** 手柄键盘排序：方向键与相邻行交换并立即提交 */
+  const handleGripKeyDown = (id: AgentId, e: KeyboardEvent<HTMLButtonElement>): void => {
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return
+    const index = agentOrder.indexOf(id)
+    const nextIndex = e.key === 'ArrowUp' ? index - 1 : index + 1
+    if (index < 0 || nextIndex < 0 || nextIndex >= agentOrder.length) return
+    e.preventDefault()
+    const next = [...agentOrder]
+    next.splice(index, 1)
+    next.splice(nextIndex, 0, id)
+    setAgentOrder(next)
   }
 
   // 顶部分区：默认通用；本地环境检查在「关于」内，首次进入才懒加载（避免每次开设置都跑 CLI）
@@ -344,6 +486,8 @@ export default function SettingsPage({ onBack }: { onBack?: () => void }): React
   const [cliVersions, setCliVersions] = useState<CliVersionInfo[]>([])
   const [cliLoading, setCliLoading] = useState(false)
   const [cliLoaded, setCliLoaded] = useState(false)
+  /** 本地环境检查默认折叠：后续 CLI 变多时卡片只保留标题行，不平铺占位 */
+  const [cliSectionOpen, setCliSectionOpen] = useState(false)
   /** force=true 时绕过主进程的 5 分钟缓存重跑（供「刷新」按钮） */
   const loadCliVersions = useCallback((force = false): Promise<void> => {
     setCliLoading(true)
@@ -390,35 +534,27 @@ export default function SettingsPage({ onBack }: { onBack?: () => void }): React
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-5">
       <div className="flex shrink-0 items-center gap-3">
-        <Button
-          variant="outline"
-          size="icon"
-          className="shrink-0 rounded-full"
-          title="返回"
+        <TactilePushButton
+          className="size-9 shrink-0"
           onClick={onBack}
-        >
-          <ArrowLeft />
-        </Button>
+          title="返回"
+          ariaLabel="返回"
+        />
         <h2 className="text-lg font-semibold">设置</h2>
 
-        <div className="bg-muted/60 ml-1 flex w-fit items-center gap-1 rounded-lg p-1">
-          {SETTINGS_TABS.map((t) => (
-            <button
-              type="button"
-              key={t.value}
-              onClick={() => handleTabChange(t.value)}
-              className={cn(
-                'flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-sm transition-all duration-200 [transition-timing-function:var(--ease-fluid)]',
-                activeTab === t.value
-                  ? 'bg-card text-foreground font-medium shadow-sm ring-1 ring-black/[0.04] dark:ring-white/[0.06]'
-                  : 'text-muted-foreground hover:text-foreground'
-              )}
-            >
-              <t.icon className="size-4" />
-              {t.label}
-            </button>
-          ))}
-        </div>
+        {/* 玻璃分段标签（LeiBox liquid-glass-tabs，上游 MIT 源码见 components/liquid-glass/LICENSE） */}
+        <GlassTabs
+          aria-label="设置分区"
+          size="md"
+          className="ml-1"
+          value={activeTab}
+          onValueChange={(v) => handleTabChange(v)}
+          options={SETTINGS_TABS.map((t) => ({
+            value: t.value,
+            label: t.label,
+            icon: <t.icon className="size-4" aria-hidden="true" />
+          }))}
+        />
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto pb-6">
@@ -455,32 +591,38 @@ export default function SettingsPage({ onBack }: { onBack?: () => void }): React
                 <CardTitle>Agent</CardTitle>
                 <CardDescription>调整主界面顶部 Agent 的显示与顺序</CardDescription>
               </CardHeader>
-              <CardContent className="flex flex-col gap-2">
-                {displayOrder.map((id) => {
+              <CardContent className={cn('flex flex-col gap-2', dragId && 'cursor-grabbing')}>
+                {agentOrder.map((id, index) => {
                   const status = statuses.find((s) => s.id === id)
                   const visible = !hiddenAgents.includes(id)
                   const lastVisible = visible && visibleCount === 1
                   return (
                     <div
                       key={id}
-                      draggable
-                      onDragStart={(e) => {
-                        e.dataTransfer.effectAllowed = 'move'
-                        setDragging(id)
+                      ref={(el) => {
+                        if (el) rowRefs.current.set(id, el)
+                        else rowRefs.current.delete(id)
                       }}
-                      onDragOver={(e) => {
-                        e.preventDefault()
-                        handleDragOver(id)
-                      }}
-                      onDrop={(e) => e.preventDefault()}
-                      onDragEnd={handleDragEnd}
+                      style={rowDragStyle(id, index)}
                       className={cn(
-                        'bg-card flex cursor-grab items-center gap-3 rounded-lg border border-black/[0.06] px-3 py-2.5 shadow-xs transition-all duration-200 select-none active:cursor-grabbing dark:border-white/[0.08]',
-                        dragging === id && 'scale-[0.99] opacity-40 shadow-md',
-                        !visible && dragging !== id && 'opacity-50'
+                        'bg-card relative flex items-center gap-3 rounded-lg border border-black/[0.06] px-3 py-2.5 shadow-xs select-none dark:border-white/[0.08]',
+                        dragId === id && 'shadow-md',
+                        !visible && dragId !== id && 'opacity-50'
                       )}
                     >
-                      <GripVertical className="text-muted-foreground/60 size-4 shrink-0" />
+                      <button
+                        type="button"
+                        aria-label="拖动调整顺序（可用方向键上移/下移）"
+                        title="拖动排序"
+                        className="text-muted-foreground/60 hover:text-muted-foreground -ml-1 shrink-0 cursor-grab touch-none rounded p-1 transition-colors active:cursor-grabbing focus-visible:ring-2 focus-visible:ring-primary/50 focus-visible:outline-none"
+                        onPointerDown={(e) => handleDragPointerDown(id, e)}
+                        onPointerMove={(e) => handleDragPointerMove(id, e)}
+                        onPointerUp={(e) => finishDrag(true, e.timeStamp)}
+                        onPointerCancel={(e) => finishDrag(false, e.timeStamp)}
+                        onKeyDown={(e) => handleGripKeyDown(id, e)}
+                      >
+                        <GripVertical className="size-4" />
+                      </button>
                       <AgentIcon agent={id} className="size-6" />
                       <div className="flex min-w-0 flex-1 items-baseline gap-2 text-sm">
                         <span className="font-medium">{status?.label ?? id}</span>
@@ -559,7 +701,7 @@ export default function SettingsPage({ onBack }: { onBack?: () => void }): React
               <CardHeader>
                 <CardTitle>配置备份</CardTitle>
                 <CardDescription>
-                  导出 / 恢复 Pi 与 OMP 的模型、角色配置及应用配置（含官网映射）。恢复前自动备份
+                  导出 / 恢复各 Agent 的模型与默认模型配置及应用配置（含官网映射）。恢复前自动备份
                   .bak，应用配置语法校验失败时拒绝写入。
                 </CardDescription>
               </CardHeader>
@@ -796,7 +938,7 @@ export default function SettingsPage({ onBack }: { onBack?: () => void }): React
                 <div className="flex flex-col gap-1.5">
                   <CardTitle>本地环境检查</CardTitle>
                   <CardDescription>
-                    查看 pi / omp 命令行的版本状态，可复制安装或升级命令自行执行
+                    查看各 CLI 的版本状态，可复制安装或升级命令自行执行
                   </CardDescription>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
@@ -817,88 +959,105 @@ export default function SettingsPage({ onBack }: { onBack?: () => void }): React
                     {cliLoading ? <Loader2 className="animate-spin" /> : <RefreshCw />}
                     刷新
                   </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-expanded={cliSectionOpen}
+                    aria-label={cliSectionOpen ? '收起本地环境检查' : '展开本地环境检查'}
+                    title={cliSectionOpen ? '收起' : '展开'}
+                    onClick={() => setCliSectionOpen((open) => !open)}
+                  >
+                    <ChevronDown
+                      className={cn(
+                        'transition-transform duration-200',
+                        cliSectionOpen && 'rotate-180'
+                      )}
+                    />
+                  </Button>
                 </div>
               </CardHeader>
-              <CardContent>
-                {cliLoading && cliVersions.length === 0 ? (
-                  <div className="text-muted-foreground flex items-center gap-2 py-6 text-sm">
-                    <Loader2 className="size-4 animate-spin" />
-                    正在检测本地版本…
-                  </div>
-                ) : cliVersions.length === 0 ? (
-                  <div className="text-muted-foreground py-6 text-sm">暂无可检测的命令行工具</div>
-                ) : (
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    {cliVersions.map((cli) => {
-                      const state = cliState(cli, cliLoading)
-                      return (
-                        <div
-                          key={cli.id}
-                          className="bg-card flex flex-col gap-3 rounded-lg border border-black/[0.06] p-3 shadow-xs dark:border-white/[0.08]"
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="flex items-center gap-2">
-                              <AgentIcon agent={cli.id} className="size-8 shrink-0" />
-                              <span className="text-sm font-medium">{cli.label}</span>
-                            </div>
-                            {state === 'loading' ? (
-                              <Loader2 className="text-muted-foreground size-4 shrink-0 animate-spin" />
-                            ) : state === 'ready' ? (
-                              <CheckCircle2 className="size-4 shrink-0 text-emerald-500" />
-                            ) : state === 'update' ? (
-                              <Sparkles className="size-4 shrink-0 text-amber-500" />
-                            ) : (
-                              <AlertCircle className="size-4 shrink-0 text-amber-500" />
-                            )}
-                          </div>
-                          <div className="flex flex-col gap-1 text-xs">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-muted-foreground">当前版本</span>
-                              <span className="font-mono">{cli.current || '—'}</span>
-                            </div>
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-muted-foreground">最新版本</span>
-                              <span className="font-mono">{cli.latest || '—'}</span>
-                            </div>
-                          </div>
-                          <div className="flex items-center justify-between gap-2">
-                            <span
-                              className={cn(
-                                'text-xs',
-                                state === 'ready'
-                                  ? 'text-emerald-600 dark:text-emerald-400'
-                                  : state === 'update'
-                                    ? 'text-amber-600 dark:text-amber-400'
-                                    : 'text-muted-foreground'
+              {cliSectionOpen && (
+                <CardContent>
+                  {cliLoading && cliVersions.length === 0 ? (
+                    <div className="text-muted-foreground flex items-center gap-2 py-6 text-sm">
+                      <Loader2 className="size-4 animate-spin" />
+                      正在检测本地版本…
+                    </div>
+                  ) : cliVersions.length === 0 ? (
+                    <div className="text-muted-foreground py-6 text-sm">暂无可检测的命令行工具</div>
+                  ) : (
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      {cliVersions.map((cli) => {
+                        const state = cliState(cli, cliLoading)
+                        return (
+                          <div
+                            key={cli.id}
+                            className="bg-card flex flex-col gap-3 rounded-lg border border-black/[0.06] p-3 shadow-xs dark:border-white/[0.08]"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="flex items-center gap-2">
+                                <AgentIcon agent={cli.id} className="size-8 shrink-0" />
+                                <span className="text-sm font-medium">{cli.label}</span>
+                              </div>
+                              {state === 'loading' ? (
+                                <Loader2 className="text-muted-foreground size-4 shrink-0 animate-spin" />
+                              ) : state === 'ready' ? (
+                                <CheckCircle2 className="size-4 shrink-0 text-emerald-500" />
+                              ) : state === 'update' ? (
+                                <Sparkles className="size-4 shrink-0 text-amber-500" />
+                              ) : (
+                                <AlertCircle className="size-4 shrink-0 text-amber-500" />
                               )}
-                            >
-                              {CLI_STATE_TEXT[state]}
-                            </span>
-                            {!cli.installed ? (
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                onClick={() => setCmdDialog({ mode: 'install', cli })}
+                            </div>
+                            <div className="flex flex-col gap-1 text-xs">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-muted-foreground">当前版本</span>
+                                <span className="font-mono">{cli.current || '—'}</span>
+                              </div>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-muted-foreground">最新版本</span>
+                                <span className="font-mono">{cli.latest || '—'}</span>
+                              </div>
+                            </div>
+                            <div className="flex items-center justify-between gap-2">
+                              <span
+                                className={cn(
+                                  'text-xs',
+                                  state === 'ready'
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : state === 'update'
+                                      ? 'text-amber-600 dark:text-amber-400'
+                                      : 'text-muted-foreground'
+                                )}
                               >
-                                <Terminal />
-                                安装
-                              </Button>
-                            ) : cli.hasUpdate ? (
-                              <Button
-                                size="sm"
-                                onClick={() => setCmdDialog({ mode: 'upgrade', cli })}
-                              >
-                                <Download />
-                                升级
-                              </Button>
-                            ) : null}
+                                {CLI_STATE_TEXT[state]}
+                              </span>
+                              {!cli.installed ? (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => setCmdDialog({ mode: 'install', cli })}
+                                >
+                                  <Terminal />
+                                  安装
+                                </Button>
+                              ) : cli.hasUpdate ? (
+                                <Button
+                                  size="sm"
+                                  onClick={() => setCmdDialog({ mode: 'upgrade', cli })}
+                                >
+                                  <Download />
+                                  升级
+                                </Button>
+                              ) : null}
+                            </div>
                           </div>
-                        </div>
-                      )
-                    })}
-                  </div>
-                )}
-              </CardContent>
+                        )
+                      })}
+                    </div>
+                  )}
+                </CardContent>
+              )}
             </Card>
 
             <Card className="gap-3">

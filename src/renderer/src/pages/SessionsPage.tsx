@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import {
-  ArrowLeft,
   ChevronDown,
   ChevronRight,
   Clock,
@@ -22,6 +21,9 @@ import { SessionReader } from '../components/sessions/SessionReader'
 import ConfirmDialog from '../components/ConfirmDialog'
 import { Button } from '../components/ui/button'
 import { Input } from '../components/ui/input'
+import { Checkbox } from '../components/ui/checkbox'
+import { GlassTabs } from '@renderer/components/liquid-glass/glass-tabs'
+import { TactilePushButton } from '@renderer/components/leibox/tactile-push-button/TactilePushButton'
 
 type SourceFilter = 'all' | 'pi' | 'omp'
 type Grouping = 'project' | 'time'
@@ -107,7 +109,11 @@ export default function SessionsPage({ onBack }: { onBack?: () => void }): React
 
   // 页面驻留期间每 30 秒静默刷新：CLI 正在跑、新会话不断产生时列表自动增长
   useEffect(() => {
-    const timer = window.setInterval(() => void load(), 30_000)
+    const timer = window.setInterval(() => {
+      // 窗口在后台/最小化到托盘时不空转重扫（ visibilityState 对隐藏窗口为 hidden）
+      if (document.visibilityState === 'hidden') return
+      void load()
+    }, 30_000)
     return () => window.clearInterval(timer)
   }, [load])
 
@@ -239,15 +245,12 @@ export default function SessionsPage({ onBack }: { onBack?: () => void }): React
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-hidden pb-4">
       <div className="flex shrink-0 flex-wrap items-start justify-between gap-3">
         <div className="flex items-center gap-3">
-          <Button
-            variant="outline"
-            size="icon"
-            className="shrink-0 rounded-full"
-            title="返回"
+          <TactilePushButton
+            className="size-9 shrink-0"
             onClick={onBack}
-          >
-            <ArrowLeft />
-          </Button>
+            title="返回"
+            ariaLabel="返回"
+          />
           <div>
             <h2 className="text-lg leading-tight font-semibold tracking-[-0.01em]">会话管理</h2>
             <p className="text-muted-foreground mt-1 text-xs">
@@ -295,37 +298,50 @@ export default function SessionsPage({ onBack }: { onBack?: () => void }): React
             </Button>
           </div>
 
-          {/* 来源与分组都用带边框的按钮，选中项用实心主色填充 */}
+          {/* 来源切换用玻璃分段标签（与顶栏 Agent 切换同一视觉语言）；右侧为分组方式的图标开关 */}
           <div className="flex shrink-0 items-center gap-1.5">
-            <div className="flex min-w-0 flex-1 items-center gap-1">
-              {(['all', 'pi', 'omp'] as const).map((id) => (
-                <Button
-                  key={id}
-                  variant={source === id ? 'default' : 'outline'}
-                  size="sm"
-                  className="h-7 min-w-0 flex-1 px-1.5 text-xs"
-                  onClick={() => setSource(id)}
-                >
-                  {id === 'all' ? '全部' : id === 'pi' ? 'Pi' : 'OMP'}
-                  <span className="tabular-nums opacity-60">{counts[id]}</span>
-                </Button>
-              ))}
+            <div className="flex min-w-0 flex-1 items-center">
+              <GlassTabs
+                aria-label="会话来源"
+                size="sm"
+                value={source}
+                onValueChange={(v) => setSource(v)}
+                options={(['all', 'pi', 'omp'] as const).map((id) => ({
+                  value: id,
+                  label: (
+                    <span className="flex items-center gap-1.5">
+                      {id === 'all' ? '全部' : id === 'pi' ? 'Pi' : 'OMP'}
+                      <span className="tabular-nums opacity-60">{counts[id]}</span>
+                    </span>
+                  )
+                }))}
+              />
             </div>
             <div className="flex shrink-0 items-center gap-1">
               <Button
-                variant={grouping === 'project' ? 'default' : 'outline'}
+                variant="ghost"
                 size="icon"
-                className="size-8"
+                aria-pressed={grouping === 'project'}
+                className={cn(
+                  'text-muted-foreground hover:text-foreground size-9 shrink-0',
+                  grouping === 'project' && 'bg-foreground/10 text-foreground'
+                )}
                 title="按项目分组"
+                aria-label="按项目分组"
                 onClick={() => setGrouping('project')}
               >
                 <LayoutList />
               </Button>
               <Button
-                variant={grouping === 'time' ? 'default' : 'outline'}
+                variant="ghost"
                 size="icon"
-                className="size-8"
+                aria-pressed={grouping === 'time'}
+                className={cn(
+                  'text-muted-foreground hover:text-foreground size-9 shrink-0',
+                  grouping === 'time' && 'bg-foreground/10 text-foreground'
+                )}
                 title="按时间分组"
+                aria-label="按时间分组"
                 onClick={() => setGrouping('time')}
               >
                 <Clock />
@@ -372,6 +388,9 @@ export default function SessionsPage({ onBack }: { onBack?: () => void }): React
             ) : groups.length === 0 ? (
               <div className="text-muted-foreground rounded-lg border border-dashed py-16 text-center text-sm">
                 {sessions.length === 0 ? '暂无会话' : '没有匹配的会话'}
+                {sessions.length === 0 && !loading && (
+                  <p className="mt-2 text-xs">OpenCode 的会话保存在其数据库中，暂不支持在此查看</p>
+                )}
               </div>
             ) : (
               <>
@@ -440,12 +459,12 @@ export default function SessionsPage({ onBack }: { onBack?: () => void }): React
                               )}
                             >
                               {multiSelect && (
-                                <input
-                                  type="checkbox"
+                                <Checkbox
                                   checked={selected.has(s.filePath)}
-                                  onChange={() => toggleSelect(s.filePath)}
+                                  onCheckedChange={() => toggleSelect(s.filePath)}
                                   aria-label={`选择会话：${s.title}`}
-                                  className="accent-primary mt-0.5 size-3.5 shrink-0"
+                                  size="sm"
+                                  className="mt-0.5 shrink-0"
                                 />
                               )}
                               <button

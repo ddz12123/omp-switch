@@ -248,9 +248,20 @@ function scheduleWorkerIdleTerminate(): void {
   workerIdleTimer.unref?.()
 }
 
-/** worker 文件路径：打包后解包到 app.asar.unpacked，规避 asar 内 Worker 加载的兼容风险 */
+/**
+ * worker 文件路径：打包后解包到 app.asar.unpacked，规避 asar 内 Worker 加载的兼容风险。
+ * 本文件被拆进 chunks/ 后 __dirname 是 chunks 目录，与入口同级的 sessionWorker.js 在上一级，
+ * 故按候选顺序探测存在的文件（同级 → 上一级），找不到时回退到上一级（生产布局的预期位置）。
+ */
 function sessionWorkerPath(): string {
-  return join(__dirname, 'sessionWorker.js').replace('app.asar', 'app.asar.unpacked')
+  const candidates = [
+    join(__dirname, 'sessionWorker.js'),
+    join(__dirname, '..', 'sessionWorker.js')
+  ]
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate.replace('app.asar', 'app.asar.unpacked')
+  }
+  return candidates[1].replace('app.asar', 'app.asar.unpacked')
 }
 
 function failPending(error: Error): void {

@@ -12,7 +12,7 @@ import {
   X
 } from 'lucide-react'
 import { toast } from 'sonner'
-import type { AgentId, ModelDef, Provider } from '@shared/types'
+import { OPENCODE_NPM_PACKAGES, type AgentId, type ModelDef, type Provider } from '@shared/types'
 import { errorMessage, useApp } from '../stores/app'
 import { getWebsite, renameWebsite, setWebsite } from '../lib/websites'
 import { cn } from '../lib/utils'
@@ -176,11 +176,16 @@ interface ParsedProvider {
 }
 
 /** 深拷贝，编辑过程不污染 store 里的对象；未知字段随拷贝保留。 */
-function cloneProvider(p?: Provider): Provider {
-  return p ? (JSON.parse(JSON.stringify(p)) as Provider) : { api: 'openai-responses', models: [] }
+function cloneProvider(p: Provider | undefined, agent: AgentId): Provider {
+  if (p) return JSON.parse(JSON.stringify(p)) as Provider
+  return {
+    api: agent === 'opencode' ? '@ai-sdk/openai-compatible' : 'openai-responses',
+    models: []
+  }
 }
 
 function apiOptionsFor(agent: AgentId): string[] {
+  if (agent === 'opencode') return [...OPENCODE_NPM_PACKAGES]
   return agent === 'omp' ? OMP_API_OPTIONS : PI_API_OPTIONS
 }
 
@@ -338,7 +343,7 @@ function ModelFields({
             </Select>
           </div>
         )}
-        <div className="flex flex-wrap items-end gap-x-4 gap-y-2 pb-2">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-5">
           <label className="flex items-center gap-2 text-sm">
             <Switch
               aria-label="启用 reasoning"
@@ -524,7 +529,7 @@ export default function ProviderDialog({
   onClose
 }: ProviderDialogProps): React.JSX.Element {
   const [name, setName] = useState(originalName ?? '')
-  const [provider, setProvider] = useState<Provider>(() => cloneProvider(initial))
+  const [provider, setProvider] = useState<Provider>(() => cloneProvider(initial, agent))
   const [website, setWebsiteState] = useState(() =>
     originalName ? getWebsite(agent, originalName) : ''
   )
@@ -551,7 +556,7 @@ export default function ProviderDialog({
   const [open, setOpen] = useState(true)
   const [guardOpen, setGuardOpen] = useState(false)
   const initialSnapshot = useState(() => {
-    const initialProvider = cloneProvider(initial)
+    const initialProvider = cloneProvider(initial, agent)
     return {
       name: originalName ?? '',
       /** 初始 provider 的序列化结果：只在关闭确认时做一次深比较 */
@@ -764,7 +769,7 @@ export default function ProviderDialog({
   }
 
   const buildProvider = (): ParsedProvider => {
-    const next = cloneProvider(provider)
+    const next = cloneProvider(provider, agent)
     if (agent !== 'omp') return { provider: next }
     for (const [key, raw, label] of [
       ['headers', headersText, 'headers'],
@@ -855,7 +860,12 @@ export default function ProviderDialog({
         <DialogHeader>
           <DialogTitle>{originalName ? `编辑供应商 · ${originalName}` : '添加供应商'}</DialogTitle>
           <DialogDescription>
-            保存后写入 {agent === 'omp' ? '~/.omp/agent/models.yml' : '~/.pi/agent/models.json'}
+            保存后写入{' '}
+            {agent === 'omp'
+              ? '~/.omp/agent/models.yml'
+              : agent === 'opencode'
+                ? '~/.config/opencode/opencode.json（或 opencode.jsonc）'
+                : '~/.pi/agent/models.json'}
             （写入前自动备份 .bak）
           </DialogDescription>
         </DialogHeader>
@@ -881,6 +891,9 @@ export default function ProviderDialog({
                 }}
                 placeholder="如 openai"
               />
+              <p className="text-muted-foreground min-h-4 text-xs">
+                配置文件中的供应商键名（唯一）
+              </p>
             </div>
             <div className="grid gap-1.5">
               <Label htmlFor="p-api">API 类型</Label>
@@ -896,19 +909,18 @@ export default function ProviderDialog({
                   ))}
                 </SelectContent>
               </Select>
-              <p className="text-muted-foreground text-xs">
-                {agent === 'omp' ? 'OMP 可选 18 类 API' : 'Pi models.json 可选 10 类 API'}
+              <p className="text-muted-foreground min-h-4 text-xs">
+                {agent === 'omp'
+                  ? 'OMP 可选 18 类 API'
+                  : agent === 'opencode'
+                    ? 'OpenCode 的 AI SDK 包（写入 npm 字段）'
+                    : 'Pi models.json 可选 10 类 API'}
               </p>
             </div>
           </div>
 
           <div className="grid gap-1.5">
-            <Label htmlFor="p-url">
-              Base URL
-              {!baseUrlRequired && (
-                <span className="text-muted-foreground font-normal">（当前配置可选）</span>
-              )}
-            </Label>
+            <Label htmlFor="p-url">Base URL</Label>
             <Input
               id="p-url"
               value={provider.baseUrl ?? ''}
@@ -917,19 +929,15 @@ export default function ProviderDialog({
               className="font-mono"
               aria-describedby="p-url-help"
             />
-            <p id="p-url-help" className="text-muted-foreground text-xs">
-              有自定义模型时通常必填；仅覆盖内置供应商，或使用 Bedrock / Vertex / Gemini CLI / Codex
-              等自带认证的 API 时可留空。
+            <p id="p-url-help" className="text-muted-foreground min-h-4 text-xs">
+              {baseUrlRequired
+                ? '有自定义模型时必填'
+                : '可留空：仅覆盖内置供应商，或使用自带认证的 API（Bedrock / Vertex 等）'}
             </p>
           </div>
 
           <div className="grid gap-1.5">
-            <Label htmlFor="p-website">
-              官网
-              <span className="text-muted-foreground font-normal">
-                （可选，仅本应用展示，不写入 CLI 配置）
-              </span>
-            </Label>
+            <Label htmlFor="p-website">官网</Label>
             <Input
               id="p-website"
               value={website}
@@ -937,6 +945,9 @@ export default function ProviderDialog({
               placeholder="https://example.com"
               className="font-mono"
             />
+            <p className="text-muted-foreground min-h-4 text-xs">
+              可选，仅本应用展示，不写入 CLI 配置
+            </p>
           </div>
 
           <div className="grid gap-1.5">
@@ -972,6 +983,9 @@ export default function ProviderDialog({
                 {showKey ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
               </Button>
             </div>
+            <p className="text-muted-foreground min-h-4 text-xs">
+              明文 Key，或环境变量/命令引用（! 开头为命令，拉取模型时无法解析）
+            </p>
           </div>
 
           {agent === 'omp' && (
@@ -1415,7 +1429,8 @@ export default function ProviderDialog({
                           disabled={added}
                           onClick={() => toggleSelected(id)}
                           className={cn(
-                            'flex items-center gap-2.5 rounded-md border px-3 py-2 text-left font-mono text-sm transition-colors',
+                            // content-visibility：模型多（上千）时只渲染视口附近行，长列表滚动不卡
+                            'flex items-center gap-2.5 rounded-md border px-3 py-2 text-left font-mono text-sm transition-colors [content-visibility:auto] [contain-intrinsic-size:auto_40px]',
                             added
                               ? 'text-muted-foreground/60 cursor-not-allowed border-dashed'
                               : checked
