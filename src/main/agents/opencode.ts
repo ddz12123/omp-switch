@@ -142,6 +142,14 @@ function toNativeModel(model: ModelDef): Record<string, unknown> {
   return out
 }
 
+/** OpenCode v1 的 autoupdate（true/false/'notify'）兼容映射为 v2 原生 update 枚举 */
+function normalizeLegacyAutoupdate(raw: unknown): 'auto' | 'notify' | 'disable' | undefined {
+  if (raw === false) return 'disable'
+  if (raw === 'notify') return 'notify'
+  if (raw === true) return 'auto'
+  return undefined
+}
+
 interface JsoncEdit {
   path: (string | number)[]
   /** undefined 表示删除该键 */
@@ -304,6 +312,15 @@ export class OpenCodeAdapter implements AgentAdapter {
     for (const field of this.configSchema.flatMap((g) => g.fields)) {
       values[field.key] = getByPath(root, field.key)
     }
+    if (values.update === undefined && 'autoupdate' in root) {
+      values.update = normalizeLegacyAutoupdate(root.autoupdate)
+    }
+    if (values['compaction.keep.tokens'] === undefined) {
+      const legacyKeep = getByPath(root, 'compaction.preserve_recent_tokens')
+      if (typeof legacyKeep === 'number') {
+        values['compaction.keep.tokens'] = legacyKeep
+      }
+    }
     return values
   }
 
@@ -314,6 +331,12 @@ export class OpenCodeAdapter implements AgentAdapter {
     }
     for (const key of deletes) {
       edits.push({ path: key.split('.'), value: undefined })
+    }
+    if ('update' in updates || deletes.includes('update')) {
+      edits.push({ path: ['autoupdate'], value: undefined })
+    }
+    if ('compaction.keep.tokens' in updates || deletes.includes('compaction.keep.tokens')) {
+      edits.push({ path: ['compaction', 'preserve_recent_tokens'], value: undefined })
     }
     await this.writeDocument(edits)
   }

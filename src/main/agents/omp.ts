@@ -173,7 +173,7 @@ export class OmpAdapter implements AgentAdapter {
     const roles: SwitchState['roles'] = {}
     if (isPlainObject(root) && isPlainObject(root.modelRoles)) {
       for (const [role, value] of Object.entries(root.modelRoles)) {
-        if (typeof value === 'string') {
+        if (typeof value === 'string' && value.trim() !== '') {
           // omp 的 effort 后缀额外支持 persistent 与 auto
           roles[role] = parseModelRef(value, OMP_EFFORT_LEVELS)
         }
@@ -191,7 +191,9 @@ export class OmpAdapter implements AgentAdapter {
       }
       const rolesNode = doc.getIn(['modelRoles'])
       if (!isMap(rolesNode)) {
-        doc.setIn(['modelRoles'], doc.createNode(modelRoles))
+        if (Object.keys(modelRoles).length > 0) {
+          doc.setIn(['modelRoles'], doc.createNode(modelRoles))
+        }
       } else {
         // 逐角色增量写，modelRoles 下的手写注释与角色顺序尽量保留
         const current: unknown = rolesNode.toJS(doc)

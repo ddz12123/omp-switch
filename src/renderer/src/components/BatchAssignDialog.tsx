@@ -19,8 +19,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 const EFFORT_NONE = '__none__'
 
 interface BatchAssignDialogProps {
-  /** 角色名列表（default 最前），值为该角色当前分配 */
-  roles: Array<[string, RoleAssignment]>
+  /** 角色名列表（default 最前），值为该角色当前分配（default 可能未设置） */
+  roles: Array<[string, RoleAssignment | undefined]>
   /** 候选模型，按供应商分组 */
   groups: Map<string, ModelOption[]>
   /** 思考等级候选 */
@@ -164,7 +164,9 @@ export default function BatchAssignDialog({
                     variant={active ? 'default' : 'outline'}
                     size="sm"
                     className="h-7 rounded-full px-3 font-mono text-xs"
-                    title={[desc, `当前：${modelKey(current)}`].filter(Boolean).join(' · ')}
+                    title={[desc, current ? `当前：${modelKey(current)}` : '当前：未设置']
+                      .filter(Boolean)
+                      .join(' · ')}
                     aria-pressed={active}
                     onClick={() => toggle(role)}
                   >

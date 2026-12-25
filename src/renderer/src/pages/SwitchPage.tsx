@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { FolderOpen, Plus, SquarePen, Trash2, Wand2 } from 'lucide-react'
+import { FolderOpen, Plus, SquarePen, Trash2, Wand2, X } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   OMP_KNOWN_ROLES,
@@ -81,12 +81,15 @@ export default function SwitchPage(): React.JSX.Element {
     return index
   }, [groups])
 
-  /** 角色列表（default 始终最前，其余按名称），列表渲染与一键设置弹框共用 */
-  const sortedRoles = useMemo(() => {
-    const entries = Object.entries(switchState.roles)
-    entries.sort(([a], [b]) => (a === 'default' ? -1 : b === 'default' ? 1 : a.localeCompare(b)))
-    return entries
-  }, [switchState.roles])
+  /** 角色列表（default 始终最前且常驻展示，其余按名称），列表渲染与一键设置弹框共用 */
+  const displayRoles = useMemo<Array<[string, RoleAssignment | undefined]>>(() => {
+    const others = multiRole
+      ? Object.entries(switchState.roles)
+          .filter(([role]) => role !== 'default')
+          .sort(([a], [b]) => a.localeCompare(b))
+      : []
+    return [['default', switchState.roles.default], ...others]
+  }, [multiRole, switchState.roles])
   /** omp 额外支持 auto 思考等级，pi 只有 7 档 */
   const effortLevels = effortLevelsFor(agent)
 
@@ -94,7 +97,18 @@ export default function SwitchPage(): React.JSX.Element {
     void saveSwitch({ ...switchState, roles: { ...switchState.roles, [role]: assignment } })
   }
 
+  const clearDefault = (): void => {
+    if (!switchState.roles.default) return
+    const next = { ...switchState.roles }
+    delete next.default
+    void saveSwitch({ ...switchState, roles: next }, '已清空默认模型')
+  }
+
   const handleModelChange = (role: string, key: string): void => {
+    if (key === '') {
+      if (role === 'default') clearDefault()
+      return
+    }
     const current = switchState.roles[role]
     const target = optionIndex.get(key) ?? parseModelRef(key, effortLevels)
     updateRole(role, { ...target, effort: current?.effort })
@@ -120,7 +134,7 @@ export default function SwitchPage(): React.JSX.Element {
 
   const addRole = (role: string): void => {
     const trimmed = role.trim()
-    if (!trimmed || switchState.roles[trimmed]) return
+    if (!trimmed || trimmed === 'default' || switchState.roles[trimmed]) return
     // 初始值沿用 default 的模型，没有则取第一个候选
     const fallback = optionIndex.values().next().value
     const base = switchState.roles.default ?? fallback
@@ -141,14 +155,16 @@ export default function SwitchPage(): React.JSX.Element {
     void saveSwitch({ ...switchState, roles: nextRoles }, `已一键设置 ${targets.length} 个角色`)
   }
 
-  const missingKnownRoles = OMP_KNOWN_ROLES.filter((r) => !switchState.roles[r])
+  const missingKnownRoles = OMP_KNOWN_ROLES.filter((r) => r !== 'default' && !switchState.roles[r])
 
   /** 内置角色的中文说明，自定义角色返回 undefined */
   const roleDescription = (role: string): string | undefined =>
     OMP_ROLE_DESCRIPTIONS[role as keyof typeof OMP_ROLE_DESCRIPTIONS]
 
-  const renderRow = (role: string, assignment: RoleAssignment): React.JSX.Element => {
-    const currentKey = modelKey(assignment)
+  const renderRow = (role: string, assignment: RoleAssignment | undefined): React.JSX.Element => {
+    const currentKey = assignment ? modelKey(assignment) : ''
+    const hasModel = currentKey !== ''
+    const isDefault = role === 'default'
     const desc = roleDescription(role)
     return (
       <div
@@ -158,7 +174,7 @@ export default function SwitchPage(): React.JSX.Element {
         <div className="flex w-32 shrink-0 flex-col gap-0.5">
           <span className="flex items-center gap-2">
             <span className="font-mono text-sm font-medium">{multiRole ? role : 'default'}</span>
-            {role === 'default' && (
+            {isDefault && (
               <Badge variant="secondary" className="px-1.5 text-[10px]">
                 默认
               </Badge>
@@ -171,13 +187,16 @@ export default function SwitchPage(): React.JSX.Element {
         <ModelSelect
           value={currentKey}
           groups={groups}
+          allowClear={isDefault}
+          placeholder={isDefault ? '未设置（选择模型）' : '选择模型'}
           className="min-w-0 flex-1 font-mono text-sm"
           onValueChange={(v) => handleModelChange(role, v)}
         />
 
         {effortLevels.length > 0 && (
           <Select
-            value={assignment.effort ?? EFFORT_NONE}
+            value={hasModel ? (assignment?.effort ?? EFFORT_NONE) : EFFORT_NONE}
+            disabled={!hasModel}
             onValueChange={(v) => handleEffortChange(role, v)}
           >
             <SelectTrigger className="w-32 shrink-0 text-sm">
@@ -194,17 +213,32 @@ export default function SwitchPage(): React.JSX.Element {
           </Select>
         )}
 
-        {multiRole && role !== 'default' ? (
+        {isDefault ? (
+          hasModel ? (
+            <Button
+              variant="ghost"
+              size="icon"
+              className="text-muted-foreground hover:text-destructive size-8 shrink-0"
+              title="清空默认模型"
+              aria-label="清空默认模型"
+              onClick={clearDefault}
+            >
+              <X />
+            </Button>
+          ) : (
+            <div className="size-8 shrink-0" />
+          )
+        ) : (
           <Button
             variant="ghost"
             size="icon"
             className="text-destructive/80 hover:text-destructive size-8 shrink-0"
+            title={`移除角色「${role}」`}
+            aria-label={`移除角色 ${role}`}
             onClick={() => setRemovingRole(role)}
           >
             <Trash2 />
           </Button>
-        ) : (
-          <div className="size-8 shrink-0" />
         )}
       </div>
     )
@@ -241,45 +275,30 @@ export default function SwitchPage(): React.JSX.Element {
           >
             <SquarePen />
           </Button>
-          {multiRole ? (
+          {multiRole && (
             <>
-              {sortedRoles.length > 0 && (
-                <Button variant="outline" onClick={() => setBatchOpen(true)}>
-                  <Wand2 />
-                  一键设置
-                </Button>
-              )}
+              <Button variant="outline" onClick={() => setBatchOpen(true)}>
+                <Wand2 />
+                一键设置
+              </Button>
               <Button onClick={() => setAddOpen(true)}>
                 <Plus />
                 添加角色
               </Button>
             </>
-          ) : (
-            !switchState.roles.default && (
-              <Button onClick={() => addRole('default')}>
-                <Plus />
-                设置默认模型
-              </Button>
-            )
           )}
         </div>
       </div>
 
-      {sortedRoles.length === 0 ? (
-        <div className="text-muted-foreground rounded-lg border border-dashed py-16 text-center text-sm">
-          {multiRole ? '还没有配置任何角色，点击右上角「添加角色」' : '尚未配置默认模型'}
-        </div>
-      ) : (
-        <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto pr-1 pb-6">
-          {/* default 始终排在最前 */}
-          {sortedRoles.map(([role, assignment]) => renderRow(role, assignment))}
-        </div>
-      )}
+      <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto pr-1 pb-6">
+        {/* default 始终排在最前 */}
+        {displayRoles.map(([role, assignment]) => renderRow(role, assignment))}
+      </div>
 
       {addOpen && (
         <AddRoleDialog
           knownRoles={missingKnownRoles}
-          exists={(role) => !!switchState.roles[role]}
+          exists={(role) => role === 'default' || !!switchState.roles[role]}
           onAdd={addRole}
           onClose={() => setAddOpen(false)}
         />
@@ -287,7 +306,7 @@ export default function SwitchPage(): React.JSX.Element {
 
       {batchOpen && (
         <BatchAssignDialog
-          roles={sortedRoles}
+          roles={displayRoles}
           groups={groups}
           effortLevels={effortLevels}
           initial={switchState.roles.default}

@@ -873,10 +873,11 @@ export const OMP_CONFIG_SCHEMA: ConfigFieldGroup[] = [
 ]
 
 /**
- * OpenCode 全局配置（opencode.json/jsonc 顶层）。只收跨版本稳定的键：
- * 自动更新、会话分享、自动压缩与工具输出修剪、额外指令文件。
- * 默认模型在「模型切换」页维护；small_model / disabled_providers 等已废弃键不收，
- * 其余对象型字段（formatter/lsp/mcp/agent 等）走「原始编辑」。
+ * OpenCode 全局配置（opencode.json/jsonc 顶层），对照 OpenCode 2.6.7（v2）：
+ * - 使用 v2 原生 update（取代旧版 autoupdate）、share、instructions 与 compaction.*
+ * - 旧版 compaction.prune 在 v2 中已移除，改用 compaction.background / compaction.keep.tokens
+ * - 默认模型在「模型切换」页维护；small_model / disabled_providers 等已废弃键不收，
+ *   其余对象型字段（formatter/lsp/mcp/agent 等）走「原始编辑」。
  */
 export const OPENCODE_CONFIG_SCHEMA: ConfigFieldGroup[] = [
   {
@@ -885,12 +886,11 @@ export const OPENCODE_CONFIG_SCHEMA: ConfigFieldGroup[] = [
     desc: '写入 OpenCode 配置文件顶层字段',
     fields: [
       {
-        key: 'autoupdate',
+        key: 'update',
         type: 'select',
-        label: '自动检查更新',
-        desc: '自动更新提示：检查到新版时提示（不会自动安装，运行 opencode upgrade 更新）；仅通知：只显示通知；关闭：不再检查',
-        options: ['自动更新提示', '仅通知', '关闭'],
-        valueMap: { 自动更新提示: true, 仅通知: 'notify', 关闭: false }
+        label: '自动更新',
+        desc: 'auto 自动下载并安装更新；notify 仅通知有新版本（默认）；disable 关闭更新检查（仅全局配置生效）',
+        options: ['auto', 'notify', 'disable']
       },
       {
         key: 'share',
@@ -919,10 +919,19 @@ export const OPENCODE_CONFIG_SCHEMA: ConfigFieldGroup[] = [
         desc: '上下文接近上限时自动压缩（默认开）'
       },
       {
-        key: 'compaction.prune',
+        key: 'compaction.background',
         type: 'boolean',
-        label: '修剪旧工具输出',
-        desc: '压缩时修剪陈旧的工具输出以腾出空间'
+        label: '后台预生成摘要',
+        desc: '接近自动压缩阈值时在后台提前生成摘要，避免临时等待（默认开；摘要若未被使用仍会消耗 token）'
+      },
+      {
+        key: 'compaction.keep.tokens',
+        type: 'number',
+        label: '保留近期 token',
+        desc: '压缩时在摘要后直接保留的近期对话 token 数，留空用默认（15000）',
+        placeholder: '15000',
+        min: 0,
+        step: 1
       }
     ]
   }
